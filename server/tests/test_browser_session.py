@@ -5,11 +5,13 @@ import asyncio
 import datetime
 import json
 import os
+import socket
 import ssl
 import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import BaseRequestHandler, ThreadingTCPServer
 from urllib.parse import parse_qs
 
 import pytest
@@ -748,6 +750,134 @@ async def test_risk_follows_the_element_not_the_model(browser, shop):
     assert await browser.risk(*login_steps(item, click=False)) is RiskLevel.HIGH
 
 
+FIND = "<input name='q' aria-label='검색어'>"
+NO_WORDS = "<button class='go'></button>", "<input type='image' src='/go.png'>", "<input type='submit'>", "<button>→</button>"
+
+
+@pytest.mark.parametrize(
+    ("fields", "button", "action"),
+    [
+        (FIND, "<button>바로 구매하기</button>", "/goods"),
+        (FIND, "<input type='submit' value='주문하기'>", "/goods"),
+        (FIND, "<button aria-label='확인'><b>59,800원</b> 결제</button>", "/goods"),
+        (FIND, "<button aria-label='결제하기'>다음</button>", "/goods"),
+        (FIND, "<button aria-labelledby='to-buy'>다음</button><b id='to-buy'>구매</b>", "/goods"),
+        (FIND, "<button title='회원 탈퇴'>다음</button>", "/goods"),
+        (FIND, "<input type='image' src='/go.png' alt='주문하기'>", "/goods"),
+        (FIND, "<button>다음 <img src='/go.png' alt='구매'></button>", "/goods"),
+        (FIND, "<button><svg><title>삭제</title></svg></button>", "/goods"),
+        (FIND, "<button>주문내역 삭제</button>", "/goods"),
+        (FIND, "<button>구매 안내 확인 후 결제</button>", "/goods"),
+        (FIND, "<button>결제하기 (환불 안내)</button>", "/goods"),
+        (FIND, "<button>구 매</button>", "/goods"),
+        (FIND, "<button>바로 구 매 하 기</button>", "/goods"),
+        (FIND, "<button>후원하기</button>", "/goods"),
+        (FIND, "<button>10,000원 충전</button>", "/goods"),
+        (FIND, "<button>지금 예약하기</button>", "/goods"),
+        (FIND, "<button>Subscribe</button>", "/goods"),
+        (FIND, "<button id='orderBtn'>다음</button>", "/goods"),
+        (FIND, "<button name='order'>다음</button>", "/goods"),
+        (FIND, "<button class='btn btn_buy'>다음</button>", "/goods"),
+        (FIND, "<button><img src='/img/btn_order.gif'></button>", "/goods"),
+        *((FIND, button, "/goods") for button in NO_WORDS),
+        (FIND, "<button formmethod='post'>검색</button>", "/goods"),
+        (FIND, "<button formaction='/buy'>검색</button>", "/goods"),
+        (FIND, "<button>다음</button>", "/order/pay"),
+        (FIND + "<input name='cardNo'>", "<button>다음</button>", "/goods"),
+        (FIND + "<label>카드 번호 <input></label>", "<button>다음</button>", "/goods"),
+        (FIND + "<input autocomplete='cc-number'>", "<button>다음</button>", "/goods"),
+        (FIND + "<input type='password'>", "<button>다음</button>", "/goods"),
+    ],
+)
+async def test_a_button_of_a_search_form_that_may_do_more_is_asked_about(
+    browser, shop, monkeypatch, fields, button, action  # noqa: F811
+):
+    """상품 화면을 통째로 검색 폼에 넣은 가게도 있다. 누르는 것도, 그 버튼을 누르는 것과 같은 엔터도 승인을 받는다."""
+    form = f"<form method='get' action='{action}'>{fields}<input aria-label='수량'>{button}</form>"
+    monkeypatch.setattr(sys.modules[__name__], "page_for", lambda *_: form)
+    browser_user_text.set("운동화 구매해 줘")
+    page = await browser.call("browser_visit", url=shop[0])
+    [line] = [line for line in page["elements"] if "] button " in line]
+    name = line.partition("] button '")[2][:-1]
+    assert await browser.risk(("click", name, {})) is RiskLevel.HIGH
+    assert await browser.risk(("enter", "수량", {})) is RiskLevel.HIGH
+    # 글이 없는 버튼은 무엇인지 모르지만, 검색어 칸에서 엔터를 치는 것은 검색이다.
+    asked = RiskLevel.LOW if button in NO_WORDS else RiskLevel.HIGH
+    assert await browser.risk(("fill", "검색어", {"text": "운동화"}), ("enter", "검색어", {})) is asked
+
+
+@pytest.mark.parametrize(
+    "button",
+    [
+        "<button>검색</button>",
+        "<input type='submit' value='조회'>",
+        "<button>찾기</button>",
+        "<button formmethod='get'>결제 내역 조회</button>",
+        "<button>주문 찾기</button>",
+        "<button>Search orders</button>",
+        "<button>엑셀로</button>",
+        "<button class='btn_search'></button>",
+        "<button id='srchBtn'><svg></svg></button>",
+        "<button>🔍</button>",
+        "<input type='image' src='/go.png' alt='검색'>",
+        "<input type='image' src='/img/btn_search.gif?v=2'>",
+        "<button class='btn'><i class='fa fa-search'></i></button>",
+        "<button><i class='fa-solid fa-magnifying-glass'></i></button>",
+        "<button><img src='/img/ico_search.png'></button>",
+        "<button><svg><use href='/icons.svg#search'></use></svg></button>",
+        "<button>제주 문화</button>",
+        "<button>충전소 보기</button>",
+        "<button>예약 확인</button>",
+        "<button id='orderBtn'>주문 조회</button>",
+        "<button id='orderListBtn'>확인</button>",
+        "<button name='order' value='low'>낮은가격순</button>",
+        "<button class='border order-2 order-md-1'>적용</button>",
+        "",
+    ],
+)
+async def test_a_search_is_still_not_asked_about(browser, shop, monkeypatch, button):
+    form = f"<form method='get' action='/goods'>{FIND}<input name='card' aria-label='카드 검색'>{button}</form>"
+    monkeypatch.setattr(sys.modules[__name__], "page_for", lambda *_: form)
+    browser_user_text.set("운동화 찾아 줘")
+    page = await browser.call("browser_visit", url=shop[0])
+    fill = "fill", "검색어", {"text": "운동화"}
+    for line in page["elements"]:
+        if "] button " in line:
+            assert await browser.risk(fill, ("click", line.partition("] button '")[2][:-1], {})) is RiskLevel.LOW
+    assert await browser.risk(fill, ("enter", "검색어", {})) is RiskLevel.LOW
+
+
+async def test_a_button_without_words_in_a_form_marked_as_search_is_a_search(browser, shop, monkeypatch):
+    svg = "<button><svg><path d='M0 0h9v9z'></path></svg></button>"
+    form = f"<form role='search' method='get' action='/goods'>{FIND}{svg}<button class='btn_buy'></button></form>"
+    monkeypatch.setattr(sys.modules[__name__], "page_for", lambda *_: form)
+    await browser.call("browser_visit", url=shop[0])
+    session = browser.sessions._sessions["conv_test"]
+    risks = [browser_session._may_not_search(e, session.window) for e in session.elements.values() if e.submit]
+    assert risks == [False, True]
+
+
+async def test_enter_in_a_shadow_form_is_asked_about(browser, shop, monkeypatch):
+    form = f"<form method='get' action='/goods'>{FIND}<button>구매하기</button></form>"
+    page = f'<div id="host"></div><script>host.attachShadow({{mode: "open"}}).innerHTML = "{form}"</script>'
+    monkeypatch.setattr(sys.modules[__name__], "page_for", lambda *_: page)
+    browser_user_text.set("운동화 찾아 줘")
+    await browser.call("browser_visit", url=shop[0])
+    assert await browser.risk(("fill", "검색어", {"text": "운동화"}), ("enter", "검색어", {})) is RiskLevel.HIGH
+
+
+async def test_the_fields_of_a_form_are_read_once_for_all_its_buttons(browser, shop, monkeypatch):
+    """상품마다 버튼이 있는 폼은 버튼이 수백 개다. 버튼마다 칸을 모두 다시 읽으면 화면 하나에 십여 초가 걸린다."""
+    count = "Object.defineProperty(card, 'placeholder', {get() { window.reads = (window.reads || 0) + 1; return '' }})"
+    buttons = "".join(f"<button>{number}번</button>" for number in range(50))
+    form = f"<form method='get' action='/goods'>{FIND}<input id='card' name='cardNo'>{buttons}</form><script>{count}</script>"
+    monkeypatch.setattr(sys.modules[__name__], "page_for", lambda *_: form)
+    await browser.call("browser_visit", url=shop[0])
+    assert await browser.risk(("click", "0번", {})) is RiskLevel.HIGH
+    assert await browser.risk(("click", "49번", {})) is RiskLevel.HIGH
+    assert await browser.sessions._sessions["conv_test"].page.evaluate("window.reads") < 10
+
+
 async def test_login_with_vault_values(browser, shop):
     url, seen = shop
     await browser.call("browser_visit", url=url)
@@ -795,13 +925,53 @@ async def test_a_risky_link_that_did_not_open_may_have_worked(browser, shop, mon
     assert "'회원 탈퇴'" in str(failure.value) and "알 수 없습니다" in str(failure.value)
 
 
+def half_answer(handler):
+    """답의 머리와 제목까지만 보내고 끊는다."""
+    handler.send_response(200)
+    handler.send_header("Content-Type", "text/html; charset=utf-8")
+    handler.send_header("Content-Length", "9999")
+    handler.end_headers()
+    if "title" in handler.path:
+        handler.wfile.write("<!doctype html><title>가게</title>".encode())
+    handler.close_connection = True
+
+
+def broken_answer(handler):
+    """요청을 받은 뒤 암호를 풀 수 없는 것을 보낸다. head 가 있으면 답의 머리까지는 제대로 보낸다."""
+    if "head" in handler.path:
+        handler.send_response(200)
+        handler.send_header("Content-Length", "9999")
+        handler.end_headers()
+        handler.wfile.flush()
+    with socket.socket(fileno=os.dup(handler.connection.fileno())) as wire:
+        wire.sendall(b"\x17\x03\x03\x00\x20" + bytes(32))
+    handler.close_connection = True
+
+
+def garbled_answer(handler):
+    """다 보냈지만 브라우저가 풀지 못하는 답."""
+    handler.send_response(200)
+    handler.send_header("Content-Encoding", "gzip")
+    handler.send_header("Content-Length", "4")
+    handler.end_headers()
+    handler.wfile.write(b"done")
+
+
 def cut_shop(monkeypatch, order):
-    """/order 에 order 를 보이고, 주소에 cut 이 있으면 요청을 받은 뒤 답 없이 끊는 가게."""
+    """/order 에 order 를 보이고, 주소에 cut 이 있으면 요청을 받은 뒤 답 없이, half 가 있으면 답하다가 끊는 가게.
+    broken 이 있으면 요청을 받은 뒤 암호 연결이 깨진다.
+    """
     answer = page_for
 
     def cut(method, path, form):
         if "cut" in path:
             raise ConnectionError("받고 나서 끊는다")
+        if "half" in path:
+            return half_answer
+        if "broken" in path:
+            return broken_answer
+        if path == "/garbled":
+            return garbled_answer
         return {"/order": order, "/moved": "=> /cut", "/paid": "<h1>주문을 받았습니다</h1>"}.get(
             path
         ) or answer(method, path, form)
@@ -818,6 +988,17 @@ def pay_script(script):
 
 
 SEND_CUT = "fetch('/cut', {method: 'POST', body: '1'})"
+# 결제창을 띄운 가게가 곧 그 창을 닫는다.
+CLOSE_SOON = """<script>document.forms[0].addEventListener("submit", () => {
+  const opened = open("", "pay"); setTimeout(() => opened.close(), 500) })</script>"""
+READ_HALF = "fetch('/half', {method: 'POST', body: '1'}).then(answer => answer.text())"
+
+
+def search_form(action, beside):
+    """검색하면 방문 기록을 beside 로 함께 보내는 화면."""
+    form = f"<form method='get' action='{action}'><input name='q' aria-label='검색어'><button>검색</button></form>"
+    log = f"fetch('{beside}', {{method: 'POST', body: '1', keepalive: true}}).catch(() => 0)"
+    return f'{form}<script>document.forms[0].addEventListener("submit", () => {{ {log} }})</script>'
 
 
 @pytest.mark.parametrize(
@@ -830,16 +1011,34 @@ SEND_CUT = "fetch('/cut', {method: 'POST', body: '1'})"
         (pay_script(f"{SEND_CUT}.catch(() => location.href = '/orders')"), "GET /orders"),
         (pay_form("/moved"), "GET /cut"),
         (pay_script("location.href = '/order/pay?cut'"), "GET /order/pay?cut"),
+        (pay_form("/half"), "POST /half"),
+        (pay_form("/half?title"), "POST /half?title"),
+        (pay_form("/half", target="_blank"), "POST /half"),
+        (pay_form("/half", "<iframe name='pay' src='/paid'></iframe>", "pay"), "POST /half"),
+        (pay_script(f"{READ_HALF}.catch(() => 0)"), "POST /half"),
+        (pay_script("location.href = '/order/pay?half'"), "GET /order/pay?half"),
+        (pay_form("/cut", CLOSE_SOON, "pay"), "POST /cut"),
+        (pay_form("/broken"), "POST /broken"),
+        (pay_form("/broken?head"), "POST /broken?head"),
+        (pay_script("fetch('/broken', {method: 'POST', body: '1'}).catch(() => 0)"), "POST /broken"),
     ],
-    ids=["same window", "new window", "frame", "script", "script then page", "taken then cut", "paying address"],
+    ids=[
+        "same window", "new window", "frame", "script", "script then page", "taken then cut", "paying address",
+        "half", "half with a title", "half in a new window", "half in a frame", "half for a script",
+        "half of a paying address", "window closed by the shop",
+        "broken connection", "broken after the head", "broken for a script",
+    ],
 )
 async def test_a_press_cut_off_before_the_answer_may_have_worked(browser, shop, monkeypatch, order, last):
     """가게가 받고 답 없이 끊으면, 빈 화면이나 앞의 화면이 남아도 됐다고 하지 않고 다시 하라고도 하지 않는다."""
     url, seen = shop
     cut_shop(monkeypatch, order)
     await browser.call("browser_visit", url=f"{url}/order")
+    # 끊긴 페이지가 마저 열리기를 기다리지 않는다.
+    monkeypatch.setattr(browser.sessions._reader, "timeout_ms", 120_000)
     with pytest.raises(ToolUnsure, match="shop.example 에 보냈지만 결과를 받지 못해 됐는지 알 수 없습니다"):
-        await browser.act(("click", "결제하기", {}))
+        async with asyncio.timeout(60):
+            await browser.act(("click", "결제하기", {}))
     assert seen[-1] == last
 
 
@@ -848,9 +1047,10 @@ async def test_a_press_cut_off_before_the_answer_may_have_worked(browser, shop, 
     [
         pay_script("location.href = '/cut'"),
         pay_script("window.open('/cut')"),
+        pay_script("location.href = '/half'"),
         pay_form("https://10.0.0.5/pay"),
     ],
-    ids=["only reads", "only reads in a new window", "never reached"],
+    ids=["only reads", "only reads in a new window", "only reads half", "never reached"],
 )
 async def test_a_press_that_changed_nothing_can_be_done_again(browser, shop, monkeypatch, order):
     url, _ = shop
@@ -887,9 +1087,11 @@ async def test_any_answer_to_a_press_is_an_answer(browser, shop, monkeypatch, co
         "navigator.sendBeacon('/cut', '1')",
         "new Image().src = '/cut'",
         "fetch('https://127.0.0.1:14430/', {method: 'POST', body: '1'}).catch(() => 0)",
+        "fetch('http://shop.example/log', {method: 'POST', body: '1'}).catch(() => 0)",
+        "fetch('/garbled', {method: 'POST', body: '1'}).then(answer => answer.text()).catch(() => 0)",
         "const stop = new AbortController(); fetch('/search', {method: 'POST', signal: stop.signal}).catch(() => 0); stop.abort()",
     ],
-    ids=["visit signal", "image", "blocked address", "stopped by the page"],
+    ids=["visit signal", "image", "blocked address", "blocked by the browser", "garbled", "stopped by the page"],
 )
 async def test_what_a_page_sends_beside_the_order_is_not_the_order(browser, shop, monkeypatch, beside):
     url, seen = shop
@@ -898,6 +1100,87 @@ async def test_what_a_page_sends_beside_the_order_is_not_the_order(browser, shop
     await browser.call("browser_visit", url=f"{url}/order")
     page = await browser.act(("click", "결제하기", {}))
     assert "주문을 받았습니다" in page["text"] and "POST /paid" in seen
+
+
+@pytest.mark.parametrize("alert", [40, 112], ids=["no common cipher", "unknown name"])
+async def test_an_order_that_never_got_a_secure_connection_was_not_sent(browser, shop, monkeypatch, alert):
+    """암호 연결을 맺지 못한 곳에는 내용이 나가지 않았다."""
+    url, _ = shop
+
+    class Refuses(BaseRequestHandler):
+        def handle(self):
+            self.request.recv(4096)
+            self.request.sendall(bytes([0x15, 3, 3, 0, 2, 2, alert]))
+
+    server = ThreadingTCPServer(("127.0.0.1", 0), Refuses)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    there = f"https://shop.example:{server.server_address[1]}/pay"
+    script = pay_script(f"fetch('{there}', {{method: 'POST', body: '1'}}).catch(() => 0)")
+    cut_shop(monkeypatch, script + pay_form(there).replace("결제하기", "폼으로 결제"))
+    await browser.call("browser_visit", url=f"{url}/order")
+    assert (await browser.act(("click", "결제하기", {})))["url"] == f"{url}/order"
+    with pytest.raises(ToolError, match="잠시 뒤 다시 시도하세요") as failure:
+        await browser.act(("click", "폼으로 결제", {}))
+    assert not isinstance(failure.value, ToolUnsure)
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize("auto_approve", [RiskLevel.LOW, RiskLevel.HIGH])
+async def test_a_search_is_read_even_if_what_was_sent_beside_it_is_cut(browser, shop, monkeypatch, auto_approve):
+    """찾기만 하는 누르기는 방문 기록이 끊겨도 결과를 버리지 않는다. 승인을 받았는지가 아니라 위험도로 가른다."""
+    url, seen = shop
+    monkeypatch.setattr(browser.sessions, "_auto_approve", auto_approve)
+    cut_shop(monkeypatch, search_form("/search", "/cut"))
+    browser_user_text.set("파란 신발 찾아 줘")
+    await browser.call("browser_visit", url=f"{url}/order")
+    steps = ("fill", "검색어", {"text": "파란 신발"}), ("click", "검색", {})
+    assert await browser.risk(*steps) is RiskLevel.LOW
+    page = await browser.act(*steps)
+    assert "검색 결과" in page["text"] and "POST /cut" in seen
+    browser_user_text.set("신발 찾아 줘")
+    await browser.call("browser_visit", url=f"{url}/order")
+    assert await browser.risk(*steps) is RiskLevel.MEDIUM
+    with pytest.raises(ToolUnsure):
+        await browser.act(*steps)
+
+
+@pytest.mark.parametrize("result", ["/cut", "/half"])
+async def test_a_search_without_its_result_can_be_done_again(browser, shop, monkeypatch, result):
+    """방문 기록은 답을 받고 결과 화면만 끊긴 찾기도 다시 해도 된다."""
+    url, seen = shop
+    cut_shop(monkeypatch, search_form(result, "/paid"))
+    browser_user_text.set("파란 신발 찾아 줘")
+    await browser.call("browser_visit", url=f"{url}/order")
+    with pytest.raises(ToolError, match="잠시 뒤 다시 시도하세요") as failure:
+        await browser.act(("fill", "검색어", {"text": "파란 신발"}), ("click", "검색", {}))
+    assert not isinstance(failure.value, ToolUnsure) and "POST /paid" in seen
+
+
+@pytest.mark.parametrize(
+    ("press", "action", "last"),
+    [
+        ("onclick=\"this.form.method = 'post'; this.form.action = '/cut'\"", "/search", "POST /cut"),
+        ("formmethod='post' formaction='/cut'", "/search", "POST /cut"),
+        (f"onclick=\"event.preventDefault(); {SEND_CUT}.catch(() => 0)\"", "/search", "POST /cut"),
+        (f"onclick=\"event.preventDefault(); {SEND_CUT}.catch(() => location = '/orders')\"", "/search", "GET /orders"),
+        ("onclick=\"this.form.method = 'post'; this.form.action = '/moved'\"", "/search", "GET /cut"),
+        ("", "/order/pay/cut", "GET /order/pay/cut?q="),
+    ],
+    ids=["turned into a post", "formmethod", "script", "script then page", "taken then cut", "paying address"],
+)
+async def test_an_order_button_in_a_search_form_is_not_a_search(browser, shop, monkeypatch, press, action, last):
+    """상품 화면을 통째로 검색 폼에 넣은 가게도 있다. 검색 폼의 주소로 옮겨 가지 않았으면 찾기로 보지 않는다."""
+    url, seen = shop
+    cut_shop(
+        monkeypatch,
+        f"<form method='get' action='{action}'><input name='q' aria-label='검색어'><button {press}>바로 구매하기</button></form>",
+    )
+    browser_user_text.set("운동화 구매해 줘")
+    await browser.call("browser_visit", url=f"{url}/order")
+    with pytest.raises(ToolUnsure, match="결과를 받지 못해 됐는지 알 수 없습니다"):
+        await browser.act(("click", "바로 구매하기", {}))
+    assert seen[-1] == last
 
 
 @pytest.mark.parametrize("wait", [None, 100], ids=["at once", "later"])
@@ -1040,7 +1323,7 @@ def late(monkeypatch):
 
     def page(method, path, form):
         busy = "<h1>주문을 받았습니다</h1><img src='/late'>"
-        return {"/late": say, "/order": answer.order, "/busy": busy}.get(path, "<h1>가게</h1>")
+        return {"/late": say, "/order": answer.order, "/busy": busy}.get(path.partition("?")[0], "<h1>가게</h1>")
 
     monkeypatch.setattr(sys.modules[__name__], "page_for", page)
     yield answer
@@ -1076,8 +1359,13 @@ async def test_a_page_opened_by_a_button_is_waited_for_longer_than_an_order(brow
         (pay_form("/late"), "결제하기", "보냈지만 결과를 받지 못해"),
         (pay_script("location = '/late'"), "결제하기", "멈추라고 해서 됐는지 알 수 없습니다"),
         ("<a href='/late'>안내</a>", "안내", "열지 못했습니다"),
+        (
+            "<form method='get' action='/'><button formmethod='post' formaction='/late'>결제하기</button></form>",
+            "결제하기",
+            "보냈지만 결과를 받지 못해",
+        ),
     ],
-    ids=["form", "script", "link"],
+    ids=["form", "script", "link", "order in a search form"],
 )
 async def test_a_stop_does_not_wait_for_a_silent_shop(browser, shop, late, monkeypatch, order, name, error):
     url, seen = shop
@@ -1112,6 +1400,27 @@ async def test_a_link_is_not_an_order_even_if_the_page_keeps_sending(browser, sh
         threading.Timer(2, late.set).start()
         assert "주문을 받았습니다" in (await browser.act(("click", "안내", {})))["text"]
     assert seen.count("POST /log") > before
+
+
+@pytest.mark.parametrize("stop", [False, True])
+async def test_a_search_is_not_an_order_even_if_its_result_is_late(browser, shop, late, monkeypatch, stop):
+    """방문 기록을 함께 보낸 찾기도 결과를 더 기다리고, 그사이 멈추면 다시 해도 된다."""
+    url, seen = shop
+    monkeypatch.setattr(browser_session, "SENT_SECONDS", 0.5)
+    monkeypatch.setattr(browser_session, "STOP_SECONDS", 0.5)
+    late.order = search_form("/late", "/log")
+    browser_user_text.set("파란 신발 찾아 줘")
+    await browser.call("browser_visit", url=f"{url}/order")
+    steps = ("fill", "검색어", {"text": "파란 신발"}), ("click", "검색", {})
+    if stop:
+        stop_wanted.set(lambda: any("/late" in line for line in seen))
+        with pytest.raises(ToolError, match="열지 못했습니다") as failure:
+            await browser.act(*steps)
+        assert not isinstance(failure.value, ToolUnsure)
+    else:
+        threading.Timer(2, late.set).start()
+        assert "주문을 받았습니다" in (await browser.act(*steps))["text"]
+    assert "POST /log" in seen
 
 
 async def test_a_stop_before_the_press_does_not_press(browser, shop, late):
@@ -1219,6 +1528,31 @@ async def test_sessions_are_separate_limited_and_expire(browser, shop, monkeypat
     browser.sessions._touch("c", browser.sessions._sessions["c"])
     await asyncio.sleep(0.2)
     assert "c" not in browser.sessions._sessions
+
+
+def test_a_chat_asks_before_it_buys_from_a_search_form(deepseek, shop, monkeypatch):  # noqa: F811
+    url, seen = shop
+    order = "this.form.method = 'post'; this.form.action = '/paid'"
+    form = f"<form method='get' action='/goods'><button onclick=\"{order}\">바로 구매하기</button></form>"
+    monkeypatch.setattr(sys.modules[__name__], "page_for", lambda *_: form)
+    step = {"action": "click", "ref": 1, "name": "바로 구매하기"}
+    client, _ = deepseek(
+        [
+            tool_reply("browser_visit", json.dumps({"url": url})),
+            tool_reply("browser_act", json.dumps({"site": "shop.example", "steps": [step]})),
+            text_reply("구매했습니다"),
+        ]
+    )
+    reader = client.app.state.runtime.browser_reader
+    reader._resolver, reader._connect = public_resolver, connect_public_to_local
+    accepted = chat(client, f"{url} 에서 운동화 구매해 줘")
+    task = wait_for_task(client, accepted["task_id"], "waiting_approval")
+    approval = client.get(f"/api/v1/approvals/{task['approval_id']}").json()
+    assert approval["risk"] == "high" and approval["card"]["effects"] == ["돈이 들 수 있음", "되돌리지 못할 수 있음"]
+    assert seen == ["GET /"]
+    decide(client, task["approval_id"], "approve")
+    wait_for_task(client, accepted["task_id"], "completed")
+    assert seen == ["GET /", "POST /paid"]
 
 
 def test_chat_logs_in_after_one_approval(deepseek, shop):  # noqa: F811

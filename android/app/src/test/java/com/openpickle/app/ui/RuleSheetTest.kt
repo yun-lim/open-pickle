@@ -150,6 +150,25 @@ class RuleSheetTest {
     }
 
     @Test
+    fun `꺼 둔 규칙을 고칠 때는 켜야 지킨다고 알리고, 저장해도 꺼진 채로 둔다`() {
+        open()
+        waitFor("존댓말로 답하기")
+        press("존댓말로 답하기")
+        waitFor("이 규칙 지우기")
+        assertEquals(true, has("목록에서 켜야 비서가 이대로 합니다."))
+        assertEquals(false, has("다음 답부터"))
+        write("존댓말로 짧게 답하기")
+        press("저장")
+        waitFor("꺼짐")
+        assertEquals(true, has("존댓말로 짧게 답하기"))
+        assertEquals(1, compose.onAllNodes(hasText("꺼짐")).fetchSemanticsNodes().size)
+        assertEquals(listOf("""PATCH r2 {"instruction":"존댓말로 짧게 답하기"}"""), writes)
+
+        press("답은 세 줄 안으로")
+        waitFor("비서가 다음 답부터 이대로 합니다.")
+    }
+
+    @Test
     fun `지우기는 한 번 더 물은 뒤에만 지우고, 다 지우면 규칙이 생기는 길을 알린다`() {
         saved.removeAt(1)
         open()
