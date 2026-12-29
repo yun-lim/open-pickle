@@ -14,7 +14,11 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -48,13 +52,13 @@ import org.robolectric.annotation.ConscryptMode
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 
-/** 진짜 시트를 가로로 열어, 자판이 떴을 때 쓰는 칸과 버튼이 얼마나 보이는지 잰다. */
+/** 사람처럼 칸을 찾아 눌러 자판을 띄우고 한 글자를 적은 뒤, 쓰는 칸이 얼마나 보이는지 잰다. */
 @OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
 @RunWith(ParameterizedRobolectricTestRunner::class)
 @ConscryptMode(ConscryptMode.Mode.OFF)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34])
-class ReviewWideTest(private val device: String, private val font: Float, private val sheet: String) {
+class ReviewTypeTest(private val device: String, private val font: Float, private val sheet: String) {
     private val compose = createAndroidComposeRule<ComponentActivity>(StandardTestDispatcher())
     private val ready = object : ExternalResource() {
         override fun before() {
@@ -149,45 +153,56 @@ class ReviewWideTest(private val device: String, private val font: Float, privat
         }
     }
 
+    private fun line(): String {
+        val node = compose.onNode(androidx.compose.ui.test.isFocused() and hasSetTextAction())
+        if (!has(androidx.compose.ui.test.isFocused() and hasSetTextAction())) return "고른 칸 없음"
+        return "칸 " + seen(node)
+    }
+
     @Test
-    fun look() {
-        val labels = open()
-        val key = DEVICES.getValue(device).second
+    fun type() {
+        open()
         keyboard(0)
-        shoot("open", 0)
-        println("#### $device x$font $sheet 자판 없음 | " + labels.joinToString { seen(it) })
+        val key = DEVICES.getValue(device).second
         val fields = compose.onAllNodes(hasSetTextAction())
         val count = fields.fetchSemanticsNodes().size
-        for (i in listOf(0, count - 1).distinct()) {
+        val said = StringBuilder()
+        for (i in 0 until count) {
             keyboard(0)
+            fields[i].performScrollTo()
+            compose.waitForIdle()
+            fields[i].performTouchInput { click() }
+            compose.waitForIdle()
+            val before = line()
+            for (step in 1..8) keyboard(key * step / 8)
+            val up = line()
+            shoot("tap${i + 1}", key)
+            fields[i].performTextInput("1")
+            compose.waitForIdle()
+            said.append(" | 칸 ${i + 1}: 누름 $before, 자판 $up, 한 글자 ${line()}")
+            shoot("one${i + 1}", key)
+        }
+        println("#### 눌러 쓰기 $device x$font $sheet$said")
+        val moved = StringBuilder()
+        for (i in 0 until count) {
             fields[i].performSemanticsAction(SemanticsActions.RequestFocus)
             compose.waitForIdle()
-            keyboard(key)
-            println("#### $device x$font $sheet 자판 $key 칸 ${i + 1}/$count | 칸 ${seen(fields[i])} | " + labels.joinToString { seen(it) })
-            shoot("type${i + 1}", key)
+            moved.append(" | 칸 ${i + 1}: ${line()}")
         }
-        if (sheet == "rule") {
-            keyboard(0)
-            press(hasText("이 규칙 지우기") and hasClickAction())
-            val ask = hasText("이 규칙을 지울까요?", substring = true)
-            wait("물음", ask)
-            println("#### $device x$font $sheet 물음 | 물음 ${seen(compose.onNode(ask))} | " + listOf("그만두기", "지우기").joinToString { seen(it) })
-            shoot("ask", 0)
-        }
+        println("#### 자판이 뜬 채 옮기기 $device x$font $sheet$moved")
     }
 
     companion object {
         private const val RULE = "답은 세 줄 안으로"
         private val DEVICES = mapOf(
             "s25" to ("ko-w780dp-h360dp-land-xxhdpi" to 239),
-            "small" to ("ko-w640dp-h360dp-land-xhdpi" to 239),
             "plus" to ("ko-w914dp-h411dp-land-420dpi" to 262),
         )
 
         @JvmStatic
         @ParameterizedRobolectricTestRunner.Parameters(name = "{0} x{1} {2}")
         fun cases() = DEVICES.keys.flatMap { d ->
-            listOf(1f, 1.3f, 2f).flatMap { f -> listOf("rule", "memory", "schedule", "server", "vault", "login").map { arrayOf<Any>(d, f, it) } }
+            listOf(1f, 1.3f, 1.5f, 2f).flatMap { f -> listOf("rule", "memory", "schedule", "server", "vault", "login").map { arrayOf<Any>(d, f, it) } }
         }
     }
 }

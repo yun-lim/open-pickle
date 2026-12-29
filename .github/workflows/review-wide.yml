@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        how: [wide-after, wide-before, wide-reverted, phone-with, phone-without]
+        how: [wide-after, wide-before]
     env:
       WIDE: 1ac0d41e4053de9599fac32745295427d1150888
       PHONE: 9dff677f58d907be702e1fe36deda38e3a7ea662
@@ -31,13 +31,13 @@ jobs:
             phone-*) git merge -q --no-edit $PHONE || echo "#### $H merge FAILED";;
           esac
           case $H in
-            wide-after) T="ReviewWideTest LowSheetTest BrowserHandoverTest SheetOpenTest RuleSheetTest LoginSheetTest";;
-            wide-before) T="ReviewWideTest";;
+            wide-after) T="ReviewTypeTest";;
+            wide-before) T="ReviewTypeTest";;
             wide-reverted) git checkout -q $MAIN -- $A/main/$J/ui/SheetComponents.kt $A/main/$J/ui/BrowserHandover.kt; T="LowSheetTest BrowserHandoverTest";;
             phone-with) T="ReviewPhoneTest PhoneContactsTest PhoneLookupsTest PhoneCalendarTest PhoneSheetTest";;
             phone-without) sed -i '/one.emails.any { plain(it) == whole }/d' $A/main/$J/data/PhoneContacts.kt; T="PhoneContactsTest";;
           esac
-          case $H in wide-after|wide-before) cp /tmp/scr/ReviewWideTest.kt $A/test/$J/ui/;; phone-with) cp /tmp/scr/ReviewPhoneTest.kt $A/test/$J/data/;; esac
+          case $H in wide-after|wide-before) cp /tmp/scr/ReviewTypeTest.kt $A/test/$J/ui/;; phone-with) cp /tmp/scr/ReviewPhoneTest.kt $A/test/$J/data/;; esac
           echo "#### $H tree"; git diff --stat HEAD | tail -3
           cd android; ARGS=(); for t in $T; do ARGS+=(--tests "*$t"); done
           bash ./gradlew --no-daemon :app:testDebugUnitTest "${ARGS[@]}" > run.log 2>&1; echo "#### $H run exit $?"
