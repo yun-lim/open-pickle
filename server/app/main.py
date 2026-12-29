@@ -631,6 +631,7 @@ def build_runtime(settings: Settings) -> Runtime:
             max_seconds=settings.agent_max_seconds,
             max_tokens=settings.agent_max_tokens,
             max_same_failures=settings.agent_max_same_failures,
+            press_steps=settings.agent_press_steps,
         ),
         job_limits=Limits(
             max_steps=settings.job_max_steps,

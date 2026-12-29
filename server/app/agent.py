@@ -134,6 +134,7 @@ DROP_LEARNED = "drop_learned"
 LEARN_TOOLS = (LEARN, DROP_LEARNED)
 WRITE_ON_IMAGE = "write_on_image"
 PAGE_PHOTO = "browser_photo"
+PRESS = "browser_act"
 # 만든 파일을 이번 답에 바로 붙이는 툴
 FILE_TOOLS = (CREATE_FILE, WRITE_ON_IMAGE, PAGE_PHOTO)
 # 때를 정한 알림이나 되풀이되는 일을 맡는 툴. 규칙이나 기억만 저장하거나, 예약하는 툴이 없는 맡긴 일에 전하기만 하면 때가 되어도
@@ -291,6 +292,8 @@ class Limits:
     max_same_failures: int
     # 모델 서버가 바쁘면 더 오래 기다린다.
     patient: bool = False
+    # 페이지를 누르며 찾는 답의 단계. 단계마다 한 번만 눌러, 버스 시간표 하나에 열다섯 단계쯤 든다. max_steps 보다 작으면 쓰지 않는다.
+    press_steps: int = 0
 
 
 @dataclass(frozen=True)
@@ -674,6 +677,7 @@ async def run_agent(
     # text 끝에 "찾아보겠습니다" 같은 중간 말이 있으면 그 앞까지의 답. 다음 글이 나오면 중간 말을 지운다.
     before_aside: str | None = None
     tokens = 0
+    max_steps = limits.max_steps
     failures: Counter[tuple[str, str, str]] = Counter()
     denied: dict[str, ToolOutcome] = dict(resumed.denied) if resumed else {}
     used_before = resumed.used if resumed else frozenset()
@@ -926,7 +930,7 @@ async def run_agent(
                 hears = number or in_back or (resumed is not None and resumed.more)
                 if hears and draft is None and (more := await more_words(clock, False)):
                     messages.extend(more.messages)
-                left = limits.max_steps + file.more_steps - (number - counted_from)
+                left = max_steps + file.more_steps - (number - counted_from)
                 spent = used(clock)
                 if not left:
                     break
@@ -1114,7 +1118,7 @@ async def run_agent(
                         f"({blocked[again]}). 요청을 바꿔 다시 시도해 주세요"
                     )
                 if last:
-                    limit = f"{limits.max_steps}단계" if left == 1 else "시간이나 토큰 상한"
+                    limit = f"{max_steps}단계" if left == 1 else "시간이나 토큰 상한"
                     raise LimitExceeded(
                         f"{limit} 안에 끝나지 않아 중단했습니다. 요청을 더 작게 나눠 주세요"
                     )
@@ -1208,6 +1212,8 @@ async def run_agent(
                         if outcome.changed:
                             changed.add(call.name)
                         pictured = pictured or call.name == PAGE_PHOTO
+                        if call.name == PRESS:
+                            max_steps = max(max_steps, limits.press_steps)
                     elif call.name == CREATE_FILE and file.given:
                         # 만들지 못하는 형식처럼 고쳐 부르면 되는 실패가 많다.
                         file.give(CREATE_FILE)
@@ -1241,7 +1247,7 @@ async def run_agent(
                     # tool 메시지에는 사진을 넣을 수 없어 사용자 메시지로 이어 붙인다.
                     messages.append({"role": "user", "content": with_images(TOOL_IMAGES, images)})
             raise LimitExceeded(
-                f"{limits.max_steps}단계 안에 끝나지 않아 중단했습니다. 요청을 더 작게 나눠 주세요"
+                f"{max_steps}단계 안에 끝나지 않아 중단했습니다. 요청을 더 작게 나눠 주세요"
             )
     except (
         ApprovalDenied, OutcomeUnknown, LimitExceeded, ProviderError, TimeoutError
