@@ -12,6 +12,8 @@ internal data class VaultItem(
     val label: String,
     val domains: List<String>,
     @SerialName("created_at") val createdAt: String? = null,
+    /** 저장한 값의 이름. */
+    val fields: List<String> = emptyList(),
     /** 로그인 카드로 저장했으면 그때 열린 페이지의 호스트. */
     @SerialName("login_host") val loginHost: String? = null,
 ) {
@@ -33,7 +35,7 @@ internal data class VaultUse(
     @SerialName("used_at") val usedAt: String? = null,
 ) {
     val fieldsText: String get() = fields.joinToString(", ") { name ->
-        VaultItemKind.entries.flatMap { it.fields }.find { it.name == name }?.label ?: name
+        VaultItemKind.entries.flatMap { it.fields }.find { it.name == name }?.used ?: name
     }
 }
 

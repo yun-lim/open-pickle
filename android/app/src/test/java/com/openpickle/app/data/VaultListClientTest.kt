@@ -63,6 +63,7 @@ class VaultListClientTest {
         val items = (state as VaultUsesState.Available).items
         assertEquals(VaultUse("cgv-main", "m.cgv.co.kr", listOf("username", "password"), "2026-12-27T00:00:00Z"), items[0])
         assertEquals(listOf("로그인 ID, 비밀번호", "카드 번호, cvc"), items.map { it.fieldsText })
+        assertEquals("인증 앱 코드", VaultUse(host = "m.cgv.co.kr", fields = listOf("totp")).fieldsText)
         assertEquals(null, items[1].label)
         assertFalse(state.toString().contains("fixture-secret"))
         assertEquals("GET https://example.test/api/v1/vault/uses", requests.single().let { "${it.method} ${it.url}" })
