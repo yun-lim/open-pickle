@@ -668,9 +668,10 @@ NAVER = "https://search.naver.com/search.naver?query="
 @pytest.mark.parametrize(
     ("name", "arguments", "content", "found"),
     [
-        ("browser_open_url", {"url": f"{NAVER}%EB%B6%80%EC%82%B0+%EC%A4%91%EA%B5%AC+%EB%82%A0%EC%94%A8"}, "부산 중구 맑음 7°", True),
+        ("browser_open_url", {"url": f"{NAVER}%EB%B6%80%EC%82%B0+%EC%A4%91%EA%B5%AC+%EB%82%A0%EC%94%A8"}, "부산 중구 맑음 현재 온도 -7°", True),
         ("browser_visit", {"url": f"{NAVER}부산+중구+날씨"}, "부산광역시 중구 대청동 현재 온도 7.1 °", True),
-        # 열었지만 기온이 없거나, 다른 곳의 화면이거나, 그곳의 다른 것을 찾았다.
+        # 열었지만 기온이 없거나, 날씨 칸 없이 블로그만 나왔거나, 다른 곳의 화면이거나, 그곳의 다른 것을 찾았다.
+        ("browser_open_url", {"url": f"{NAVER}부산+중구+날씨"}, "부산 중구 날씨 옷차림. 1월 평균 기온은 최저 4℃~최고 13도", False),
         ("browser_open_url", {"url": f"{NAVER}부산+중구+날씨"}, "부산 중구 페이지를 표시할 수 없습니다", False),
         ("browser_open_url", {"url": f"{NAVER}부산+중구+날씨"}, "서울특별시 중구 현재 온도 7°", False),
         ("browser_open_url", {"url": f"{NAVER}대구+중구+날씨"}, "대구 중구 7° 부산 9°", False),
@@ -699,7 +700,7 @@ def test_a_failed_lookup_is_not_listed_when_another_tool_found_the_weather(name,
 
 def test_the_weather_of_another_day_does_not_hide_a_failed_lookup():
     today = datetime.now(ZoneInfo("Asia/Seoul")).date()
-    page = ToolOutcome("browser_open_url", True, "서울 잠실 7°", arguments=json.dumps({"url": f"{NAVER}서울+잠실+날씨"}))
+    page = ToolOutcome("browser_open_url", True, "서울 잠실 현재 온도 7°", arguments=json.dumps({"url": f"{NAVER}서울+잠실+날씨"}))
     for day, found in ((None, True), (today, True), (today + timedelta(days=1), False), (today + timedelta(days=30), False)):
         asked = {"location": "서울 잠실", **({"date": day.isoformat()} if day else {})}
         failed = ToolOutcome("get_weather", False, "후보가 없음", arguments=json.dumps(asked))

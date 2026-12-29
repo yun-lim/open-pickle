@@ -107,7 +107,8 @@ DAILY_FIELDS = (
 _FORECAST_WORDS = re.compile("날씨|기온|예보|weather|forecast", re.IGNORECASE)
 # 연 페이지의 글을 돌려주는 툴. 검색 요약이나 메일에는 지난 기온이 흔하다.
 _OPENS_PAGES = ("browser_open_url", "browser_visit")
-_DEGREES = re.compile(r"\d\s?(?:°|℃|도(?![가-힣]))")
+# 날씨를 보여 주는 화면은 지금 기온에 '현재' 를 붙인다. 글에 섞인 평균 기온이나 지난 기온과 나눈다.
+_DEGREES_NOW = re.compile(r"현재\D{0,12}\d+(?:\.\d+)?\s?(?:°|℃|도(?![가-힣]))")
 _WEEKDAYS = ("월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일")
 _HANGUL_CHAR = re.compile(r"[가-힣]")
 _HANGUL_WORD = re.compile(r"[가-힣]+")
@@ -836,7 +837,7 @@ class WeatherClient:
 def found_elsewhere(failed: ToolOutcome, other: ToolOutcome) -> bool:
     """찾지 못한 곳의 오늘 날씨를 다른 툴이 읽어 왔는지.
 
-    그곳의 날씨를 보려고 연 페이지에 그곳의 이름과 기온이 있어야 한다. 다른 날을 물었으면 페이지의 기온이 그날의
+    그곳의 날씨를 보려고 연 페이지에 그곳의 이름과 지금 기온이 있어야 한다. 다른 날을 물었으면 페이지의 기온이 그날의
     것인지 알 수 없어 찾지 못한 것으로 둔다.
     """
     try:
@@ -854,7 +855,7 @@ def found_elsewhere(failed: ToolOutcome, other: ToolOutcome) -> bool:
         and bool(places)
         and all(place and place in looked_for and place in page for place in places)
         and _FORECAST_WORDS.search(looked_for) is not None
-        and _DEGREES.search(page) is not None
+        and _DEGREES_NOW.search(page) is not None
     )
 
 
