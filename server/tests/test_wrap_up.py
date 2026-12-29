@@ -104,6 +104,24 @@ def test_searching_stops_before_the_limit_and_the_job_is_finished(deepseek, toke
     assert sent[1]["messages"][-1] == {"role": "system", "content": WRAP_UP}
 
 
+@pytest.mark.parametrize(("first", "wraps_up_at"), [("browser_act", 4), ("screen", 2), ("search", 2), ("stuck", 2)])
+def test_only_an_answer_that_pressed_a_page_gets_more_steps(deepseek, first, wraps_up_at):  # noqa: F811
+    """시간표 하나를 찾는 데 열다섯 단계쯤 든다. 검색하고 읽기만 하는 답과 누르지 못한 답은 길어지지 않는다."""
+    async def pressed(arguments):
+        if first == "stuck":
+            raise ToolError("누르지 못했습니다")
+        return "누른 화면"
+
+    tools = registry()
+    tools.register(Tool(ToolSpec("browser_act", "누르기"), RiskLevel.LOW, pressed, returns_screen=True))
+    replies = [tool_reply("browser_act" if first == "stuck" else first, tokens=1)]
+    replies += [tool_reply("search", tokens=1)] * (wraps_up_at - 1) + [text_reply("시간표입니다")]
+    answer, _, sent = run(deepseek, replies, tools, agent_max_steps=4, agent_press_steps=6)
+    assert answer.startswith("시간표입니다")
+    ends = [body["messages"][-1]["content"] for body in sent]
+    assert [n for n, content in enumerate(ends) if content == WRAP_UP] == [wraps_up_at]
+
+
 def test_the_last_step_answers_without_tools(deepseek):  # noqa: F811
     replies = [tool_reply("save", tokens=1)] * 3 + [text_reply("여기까지 했습니다")]
     answer, offered, sent = run(deepseek, replies, agent_max_steps=4)

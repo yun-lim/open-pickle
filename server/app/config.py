@@ -81,6 +81,8 @@ class Settings(BaseSettings):
     # --- 실행 상한 (메시지 하나를 처리하는 동안) ---
     # 70% 를 쓰면 더 찾지 않고 답을 마치게 한다. 토큰은 단계마다 다시 보내는 대화까지 더한 값이다.
     agent_max_steps: int = Field(default=12, ge=1)
+    # 웹페이지를 한 번이라도 누른 답의 단계. agent_max_steps 보다 작으면 쓰지 않는다.
+    agent_press_steps: int = Field(default=20, ge=1)
     agent_max_seconds: float = Field(default=300.0, gt=0)
     agent_max_tokens: int = Field(default=450_000, ge=1)
     agent_max_same_failures: int = Field(default=3, ge=1)
