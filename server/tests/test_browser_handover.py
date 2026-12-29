@@ -1787,6 +1787,34 @@ async def test_a_corrected_value_is_hidden_as_it_was_sent(phone, shop, path):  #
     assert "kim-user1" not in result and "S3cret-pwY" not in result
 
 
+@pytest.mark.parametrize("moves", ["link", "closes"])
+async def test_the_screen_comes_while_the_page_moves_on(phone, shop, monkeypatch, moves):  # noqa: F811
+    """앱은 누르자마자 화면을 청한다. 그리는 사이 새 페이지가 열리거나 결제창이 닫혀도 오류 대신 바뀐 화면을 받고,
+
+    그다음에 누른 것도 보이는 단추에 닿는다.
+    """
+    presses = {
+        "/": "window.open('/sheet')" if moves == "closes" else "location = '/next'",
+        "/sheet": "setTimeout(() => { opener.location = '/'; window.close() }, 30)",
+        "/next": "location = '/'",
+    }
+    monkeypatch.setattr(test_browser_session, "page_for", lambda method, path, sent: f"""{PHONE}<button
+style="top:100px" onclick="{presses.get(path, '')}">다음</button>""")
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    # 겹치는 때는 기기마다 달라 조금씩 바꿔 가며 여러 번 한다.
+    for wait in (0, 0.01, 0.02, 0.03, 0.04) * 4:
+        before = phone.window.url
+        await phone.tap(handover, 100)
+        await asyncio.sleep(wait)
+        await phone.screen(handover)
+        await settled(lambda before=before: asyncio.sleep(0, phone.window.url != before))
+        await phone.window.wait_for_load_state()
+        await phone.screen(handover)
+    await phone.handovers.finish(handover.id, "done")
+    await running
+
+
 async def test_the_site_name_follows_the_page(phone, shop):  # noqa: F811
     await phone.call("browser_visit", url=f"{shop[0]}/moves")
     running, handover = await phone.ask()

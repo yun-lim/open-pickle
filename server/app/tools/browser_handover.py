@@ -46,6 +46,8 @@ PIXEL_RATIO = 2
 JPEG_QUALITY = 70
 ACTION_SECONDS = 10
 READ_SECONDS = 60
+# 새 페이지로 바뀌는 동안 그림을 받지 못하면 이만큼까지 다시 그린다.
+MOVING_SECONDS = 3
 REASON_MAX_CHARS = 200
 READ_FIELD_SECONDS = 2
 MAX_REMEMBERED = 100
@@ -413,11 +415,15 @@ class BrowserHandovers:
         cdp = handover.windows.get(page)
         if cdp is None:
             await page.set_viewport_size({"width": WIDTH, "height": HEIGHT})
-            cdp = handover.windows[page] = await page.context.new_cdp_session(page)
-            await cdp.send(
-                "Emulation.setDeviceMetricsOverride",
-                {"width": WIDTH, "height": HEIGHT, "deviceScaleFactor": PIXEL_RATIO, "mobile": True},
-            )
+            cdp = await page.context.new_cdp_session(page)
+            await cdp.send("Page.enable")
+            handover.windows[page] = cdp
+        # Chromium 은 그림을 그리는 동안 배율을 바꿔 둔다. 그리다 페이지가 넘어가면 되돌리지 않아, 그 뒤에 누른 것이
+        # 보이는 곳이 아닌 다른 곳에 떨어진다. 그리거나 누르기 전마다 다시 맞춘다. 그대로면 아무것도 바뀌지 않는다.
+        await cdp.send(
+            "Emulation.setDeviceMetricsOverride",
+            {"width": WIDTH, "height": HEIGHT, "deviceScaleFactor": PIXEL_RATIO, "mobile": True},
+        )
         return cdp
 
     async def _unless_dialog(self, handover: _Handover, work: Awaitable[Any]) -> Any:
@@ -448,13 +454,55 @@ class BrowserHandovers:
             handover.info = moved
         return image, host
 
+    async def _shoot(self, handover: _Handover) -> dict[str, Any]:
+        """지금 창의 그림. 그리는 사이 새 페이지가 열리거나 창이 닫히면 다시 그린다."""
+        from playwright.async_api import Error as PlaywrightError
+
+        loop = asyncio.get_running_loop()
+        gives_up = loop.time() + MOVING_SECONDS
+        while True:
+            page = handover.session.page
+            try:
+                shot = await self._shoot_unless_moved(await self._window(handover))
+                if shot is not None:
+                    return shot
+            except PlaywrightError:
+                # 창이 닫혔으면 남은 창을 그린다. 남은 창이 없으면 기다려도 그릴 것이 없다.
+                gone = page.is_closed() and handover.session.page is page
+                if gone or loop.time() > gives_up:
+                    raise
+                await asyncio.sleep(0.05)
+
+    @staticmethod
+    async def _shoot_unless_moved(cdp: Any) -> dict[str, Any] | None:
+        """페이지의 그림. 그리는 사이 새 페이지가 열리면 Chromium 이 끝내 답하지 않기도 하므로 기다리지 않고 None 을 준다."""
+        moved = asyncio.Event()
+
+        def on_opened(event: dict[str, Any]) -> None:
+            if "parentId" not in event["frame"]:
+                moved.set()
+
+        cdp.on("Page.frameNavigated", on_opened)
+        shot = asyncio.ensure_future(
+            cdp.send("Page.captureScreenshot", {"format": "jpeg", "quality": JPEG_QUALITY})
+        )
+        leaves = asyncio.ensure_future(moved.wait())
+        try:
+            await asyncio.wait({shot, leaves}, return_when=asyncio.FIRST_COMPLETED)
+            return shot.result() if shot.done() else None
+        finally:
+            cdp.remove_listener("Page.frameNavigated", on_opened)
+            shot.cancel()
+            leaves.cancel()
+
     async def _capture(self, handover: _Handover) -> bytes:
         while not handover.dialogs:
-            cdp = await self._window(handover)
-            shot = await self._unless_dialog(
-                handover,
-                cdp.send("Page.captureScreenshot", {"format": "jpeg", "quality": JPEG_QUALITY}),
-            )
+            shooting = asyncio.ensure_future(self._shoot(handover))
+            try:
+                shot = await self._unless_dialog(handover, shooting)
+            finally:
+                # 창이 떠서 그만둔 것이 창에 답한 뒤에 다시 그리면, 그사이 누른 것이 다른 곳에 떨어진다.
+                shooting.cancel()
             if shot is not None:
                 handover.behind_at = min(handover.behind_at, asyncio.get_running_loop().time())
                 return base64.b64decode(shot["data"])
