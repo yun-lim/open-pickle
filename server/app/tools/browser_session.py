@@ -59,6 +59,7 @@ from .registry import (
     approved_lines,
     made_files,
     one_line,
+    stop_saved,
     stop_wanted,
 )
 
@@ -135,6 +136,7 @@ NOT_OPENED = "페이지를 열지 못했습니다. 주소를 확인하거나 잠
 CHECK_FIRST = "다시 열거나 누르지 말고, 그 사이트에서 확인한 뒤 되어 있지 않을 때만 다시 하세요"
 LOOK_LATER = "보낸 것은 끊지 않았으니, 잠시 뒤 browser_look 으로 다시 보면 늦게 온 결과나 파일이 있을 수 있습니다"
 STOPPED_BEFORE = "사용자가 멈추라고 해서 누르지 않았습니다"
+STOP_NOT_SAVED = "멈추라는 말을 저장하지 못해 누르지 않았습니다"
 STOPPED_AFTER = f"눌렀지만 결과가 나오기 전에 사용자가 멈추라고 해서 됐는지 알 수 없습니다. {CHECK_FIRST}"
 
 browser_conversation_id: ContextVar[str | None] = ContextVar(
@@ -1938,8 +1940,11 @@ class BrowserSessions:
                     failed = ToolError(_not_done(number, step, stuck, cover))
                     failed.same_as = _not_done(number, step, stuck, first)
                     raise failed from None
+            saved = (stop_was_saved := stop_saved.get()) is None or await stop_was_saved()
             if stop_wanted.get()():
                 raise ToolError(STOPPED_BEFORE)
+            if not saved:
+                raise ToolError(STOP_NOT_SAVED)
             if is_link:
                 # 페이지의 스크립트를 거치지 않고 주소로 이동한다.
                 url = urldefrag(element.href).url

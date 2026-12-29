@@ -29,7 +29,7 @@ from app.tools.addresses import KnownAddresses
 from app.tools.browser_files import made_files
 from app.tools.browser_session import BrowserSessions, browser_conversation_id, browser_user_text
 from app.tools.browser_worker import WebPageReader
-from app.tools.registry import ToolError, ToolUnsure, stop_wanted
+from app.tools.registry import ToolError, ToolUnsure, stop_saved, stop_wanted
 from app.vault import REDACTED, Vault
 
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
@@ -1502,6 +1502,33 @@ async def test_a_stop_before_the_press_does_not_press(browser, shop, late):
     stop_wanted.set(lambda: True)
     with pytest.raises(ToolError, match="누르지 않았습니다") as failure:
         await browser.act(("click", "결제하기", {}))
+    assert not isinstance(failure.value, ToolUnsure) and "POST /late" not in seen
+
+
+@pytest.mark.parametrize("saved", [True, False])
+async def test_a_press_waits_while_the_stop_is_being_saved(browser, shop, late, saved):
+    """멈추라고 한 것을 저장하는 동안에는 누르지 않고 기다린다. 저장하지 못했어도 누르지 않고, 그사이 화면이 바뀌었어도 같다."""
+    url, seen = shop
+    late.set()
+    await browser.call("browser_visit", url=f"{url}/order")
+    waits, gate = asyncio.Event(), asyncio.Event()
+
+    async def saving():
+        waits.set()
+        await gate.wait()
+        return saved
+
+    stop_saved.set(saving)
+    stop_wanted.set(lambda: saved and gate.is_set())
+    pressing = asyncio.create_task(browser.act(("click", "결제하기", {})))
+    await asyncio.wait_for(waits.wait(), 10)
+    await asyncio.sleep(0.3)
+    page = browser.sessions._sessions["conv_test"].page
+    await page.evaluate("document.querySelector('button').textContent = '50,000원 결제하기'")
+    gate.set()
+    with pytest.raises(ToolError, match="멈추라고 해서" if saved else "저장하지 못해") as failure:
+        await pressing
+    await asyncio.sleep(0.3)
     assert not isinstance(failure.value, ToolUnsure) and "POST /late" not in seen
 
 
