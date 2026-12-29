@@ -27,6 +27,12 @@ class H(BaseHTTPRequestHandler):
             """마지막으로 읽은 화면에 있는 것의 번호."""
             found = re.findall(r"\[(\d+)\] " + kind + " '" + re.escape(name) + "'", heard[-1]); return {"ref": int(found[-1]) if found else 0, "name": name}
         # 로그인 저장 카드: 로그인해 <주소>. 사이트 없이는 '볼트 열어'
+        if asked.startswith("결제해 https://shop.example"):
+            print(json.dumps({"heard": [t[:900] for t in heard]}, ensure_ascii=False), flush=True)
+            if not heard: return call("browser_visit", {"url": asked.split()[1]})
+            if len(heard) == 1: return call("browser_ask_card", {"steps": [{"action": "fill_vault", **spot(kind, name), "field": f} for kind, name, f in (("field", "카드번호", "number"), ("select", "월", "exp_month"), ("select", "년", "exp_year"), ("field", "명의", "holder"))]})
+            if "아무 버튼도 누르지 않았습니다" in heard[-1]: return call("browser_ask_user", {"reason": "CVC 를 적고 결제하기를 눌러 주세요"})
+            return done("결제했습니다." if "결제 완료" in heard[-1] else "저장만 했습니다." if "아직 칸에 넣지 않았습니다" in heard[-1] else "결제하지 않았습니다.")
         if asked == "볼트 열어":
             if not heard: return call("vault_ask_login", {})
             return done("저장했습니다." if "직접 적어" in heard[-1] else "저장하지 않았습니다.")
