@@ -710,6 +710,28 @@ def test_a_rule_that_ended_is_not_followed_from_what_was_said_before(deepseek, s
         assert not told_ended(sent[-1]) and RULES_HEADER in system(sent[-1]), "다시 켜면 다시 지킨다"
 
 
+def test_what_was_asked_after_a_rule_ended_is_not_taken_back(deepseek):  # noqa: F811
+    """끈 규칙을 맨 끝에 적으면, 그 뒤에 "이 얘기 하는 동안만" 부탁한 것까지 그만두라는 말로 읽는다."""
+    client, sent = deepseek([text_reply("네")])
+
+    def order():
+        """앞선 대화에서 끄기 전의 말, 끈 규칙, 끈 뒤의 말이 놓인 차례."""
+        marks = {"안녕": "앞", DROPPED_HEADER: "끔", "이 얘기 하는 동안만": "뒤", "뭐 해?": "더 뒤"}
+        return [mark for m in sent[-1]["messages"][1:] for text, mark in marks.items() if text in str(m["content"])]
+
+    ask(client, "안녕")
+    casual, short = make(client, "반말로 답한다", "짧게 답한다")
+    client.patch(f"{URL}/{casual}", json={"enabled": False})
+    ask(client, "이 얘기 하는 동안만 반말로 해 줘")
+    assert order() == ["앞", "끔", "뒤"]
+    ask(client, "뭐 해?")
+    ask(client, "잘 자")
+    assert order() == ["앞", "끔", "뒤", "더 뒤"]
+    client.patch(f"{URL}/{short}", json={"enabled": False})
+    ask(client, "아직 안 자?")
+    assert order() == ["앞", "뒤", "더 뒤", "끔"] and told_ended(sent[-1]) == ["짧게 답한다", "반말로 답한다"]
+
+
 def test_a_reworded_rule_is_told_with_what_it_became(deepseek):  # noqa: F811
     """옛 글을 지키지 말라고만 하면 비슷한 새 글까지 지키지 않는다."""
     client, sent = deepseek([save(), judged(), text_reply("네"), judged(), text_reply("네"), judged(), text_reply("네")])
@@ -756,6 +778,8 @@ def test_a_reworded_rule_is_told_with_what_it_became(deepseek):  # noqa: F811
         ("결론부터 존댓말로 답한다", "결론부터 답한다"),
         ("두 문장 이내 존댓말로 답한다", "두 문장 이내 답한다"),
         ("선생님처럼 존댓말로 답한다", "선생님처럼 답한다"),
+        ("세 문장 안에 존댓말로 답한다", "세 문장 안에 답한다"),
+        ("이모지 없는 존댓말로 답한다", "이모지 없는 답한다"),
         ("한 줄 요약을 존댓말로 쓴다", "한 줄 요약을 쓴다"),
         ("예시와 함께 존댓말로 답한다", "예시와 함께 답한다"),
         ("메일은 존댓말로 짧게 쓴다", "메일은 짧게 쓴다"),
