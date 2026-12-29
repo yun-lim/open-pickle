@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import html
+import itertools
 import json
 import logging
 import math
@@ -57,6 +58,7 @@ NOT_AGAIN = "이번 답에서는 다시 넘기지 말고, 이 일 없이 할 수
 CANCELED = f"사용자가 직접 하지 않겠다고 했습니다. {NOT_AGAIN}"
 EXPIRED = f"{WAIT_SECONDS // 60}분 안에 사용자가 끝내지 않아 넘긴 화면을 닫았습니다. {NOT_AGAIN}"
 
+MOVED = "화면이 바뀌어 누르지 않았습니다. 다시 눌러 주세요"
 SEND_AGAIN = (
     "이 화면을 다시 열려면 앞에서 보낸 내용을 한 번 더 보내야 합니다. 주문이나 신청이 한 번 더 들어갈 수 있습니다.\n\n"
     "결제가 됐는지는 이 사이트의 주문 내역에서 볼 수 있습니다."
@@ -70,6 +72,8 @@ DIALOG_SECONDS = 0.7
 BEHIND_SECONDS = 1.5
 # 답한 뒤 이 안에 또 누르면 연달아 누르는 것으로 보고 다음 화면부터 다시 센다. 계속 그러면 천천히 다시 눌러도 받지 못한다.
 REPEAT_SECONDS = 3
+# 어느 그림을 보고 눌렀는지 알리지 않는 옛 앱에만 쓴다. 새 페이지의 첫 그림을 보내고 이 안에 온 것은 앞 그림을 보고 누른 것으로 본다.
+UNSEEN_SECONDS = 0.8
 DIALOG_HTML = """<!doctype html><meta charset="utf-8"><style>
 body {{ margin: 0; height: 100vh; background: #5b5b60; font: 17px/1.5 sans-serif; color: #111 }}
 main {{ position: absolute; left: 24px; right: 24px; bottom: 30%; background: #fff; border-radius: 14px }}
@@ -124,6 +128,12 @@ class HandoverConflict(HandoverError):
     status = 409
 
 
+class HandoverMoved(HandoverError):
+    """앞 화면을 보고 누른 것이라 누르지 않았다."""
+
+    status = 412
+
+
 @dataclass
 class _Resend:
     """폼을 다시 보낼지 묻는 창. 페이지의 confirm 창처럼 보여 준다."""
@@ -161,6 +171,10 @@ class _Handover:
     # 창에 마지막으로 답한 때와, 창 뒤의 화면을 폰에 보낸 때. 아직 보내지 않았으면 inf 다.
     answered_at: float = -math.inf
     behind_at: float = -math.inf
+    # 창마다 새 페이지가 열린 횟수
+    opens: dict[Any, int] = field(default_factory=dict)
+    # 폰에 보낸 페이지들과 그 첫 그림을 보낸 때. 그림의 번호는 여기서 몇 번째인지다.
+    shown: list[tuple[tuple[Any, ...], float]] = field(default_factory=list)
     # 앞의 입력도 글이나 지우기여서 한 칸에 쓰는 중이면 그 창
     writing: Any = None
     # 이어서 보낸 글. 인증번호처럼 칸이 나뉘어도 하나로 가린다.
@@ -185,9 +199,33 @@ class _Handover:
             self.dialog_opened.clear()
 
     def wait_ms(self) -> int:
-        """방금 답한 창 뒤의 화면을 눌러도 되기까지 남은 시간. 지금 보내는 화면이 그 뒤의 첫 화면일 수도 있다."""
-        since = max(0, asyncio.get_running_loop().time() - self.behind_at)
-        return math.ceil(max(0, BEHIND_SECONDS - since) * 1000)
+        """막 뜬 창이나 방금 답한 창 뒤의 화면을 눌러도 되기까지 남은 시간. 지금 보내는 화면이 그 첫 화면일 수도 있다."""
+        now = asyncio.get_running_loop().time()
+        if self.dialogs:
+            since, needs = 0 if self.dialog_seen_at is None else now - self.dialog_seen_at, DIALOG_SECONDS
+        else:
+            since, needs = max(0, now - self.behind_at), BEHIND_SECONDS
+        return math.ceil(max(0, needs - since) * 1000)
+
+    def showing(self) -> tuple[Any, ...]:
+        """지금 페이지. 새 페이지가 열리거나 주소가 바뀌면 달라진다."""
+        page = self.session.page
+        return page, self.opens.get(page), page.url
+
+    def saw(self, screen: int | None, sent_at: float, parts: int = 3) -> bool:
+        """누른 사람이 지금 페이지를 보고 있었는지. screen 은 보던 그림의 번호이고 옛 앱은 알리지 않는다.
+
+        글을 쓰면 주소가 바뀌는 페이지도 있다. 엔터는 주소를 빼고(parts=2) 견준다.
+        """
+        if not self.shown:
+            return True
+        now = self.showing()[:parts]
+        if screen is not None:
+            return 0 < screen <= len(self.shown) and self.shown[screen - 1][0][:parts] == now
+        since = list(itertools.takewhile(lambda one: one[0][:parts] == now, reversed(self.shown)))
+        if not since:
+            return False
+        return len(since) == len(self.shown) or sent_at - since[-1][1] >= UNSEEN_SECONDS
 
     async def sends_again(self, leaves: asyncio.Future[None]) -> bool:
         """폼을 다시 보내도 되는지 사용자가 고를 때까지 기다린다. 묻던 화면이 없어지면(leaves) 창을 닫고 보내지 않는다."""
@@ -384,18 +422,21 @@ class BrowserHandovers:
             raise HandoverConflict("이미 끝난 화면입니다")
         return handover.info
 
-    async def screen(self, handover_id: str) -> tuple[bytes, str, int]:
-        """지금 화면 (JPEG), 그 그림에 나온 페이지의 호스트, 눌러도 되기까지 남은 밀리초. 주소가 없는 페이지면 호스트는 빈 글이다."""
+    async def screen(self, handover_id: str) -> tuple[bytes, str, int, int]:
+        """지금 화면 (JPEG), 그 그림에 나온 페이지의 호스트, 눌러도 되기까지 남은 밀리초, 그 페이지의 번호.
+
+        주소가 없는 페이지면 호스트는 빈 글이다. 번호는 누른 것을 send 로 보낼 때 함께 준다.
+        """
         handover = self._find(handover_id)
         if handover.dialog_sent and handover.dialog_seen_at is None:
             handover.dialog_seen_at = asyncio.get_running_loop().time()
         return await self._with_page(handover_id, self._draw)
 
-    async def send(self, handover_id: str, action: s.BrowserInput) -> None:
-        """사용자가 누르거나 쓴 것을 페이지에 전한다."""
+    async def send(self, handover_id: str, action: s.BrowserInput, screen: int | None = None) -> None:
+        """사용자가 누르거나 쓴 것을 페이지에 전한다. screen 은 누를 때 보던 그림의 번호다."""
         # 앞의 일을 기다리다 늦게 처리돼도 누른 때로 판단한다.
         sent_at = asyncio.get_running_loop().time()
-        await self._with_page(handover_id, lambda handover: self._apply(handover, action, sent_at))
+        await self._with_page(handover_id, lambda handover: self._apply(handover, action, sent_at, screen))
 
     async def _with_page(
         self, handover_id: str, work: Callable[[_Handover], Awaitable[Any]]
@@ -407,6 +448,8 @@ class BrowserHandovers:
             try:
                 async with asyncio.timeout(ACTION_SECONDS):
                     return await work(handover)
+            except HandoverMoved:
+                raise
             except Exception as exc:
                 # 오류에 입력한 글이 들어 있을 수 있어 종류만 남긴다.
                 logger.warning("넘겨받은 화면을 다루지 못함: %s", type(exc).__name__)
@@ -425,6 +468,13 @@ class BrowserHandovers:
         if cdp is None:
             await page.set_viewport_size({"width": WIDTH, "height": HEIGHT})
             cdp = handover.windows[page] = await page.context.new_cdp_session(page)
+            handover.opens[page] = 0
+
+            def on_opened(event: dict[str, Any]) -> None:
+                if "parentId" not in event["frame"]:
+                    handover.opens[page] += 1
+
+            cdp.on("Page.frameNavigated", on_opened)
             enabling = asyncio.ensure_future(cdp.send("Page.enable"))
             enabling.add_done_callback(lambda t: t.cancelled() or t.exception())
         # Chromium 은 그림을 그리는 동안 배율을 바꿔 둔다. 그리다 페이지가 넘어가면 되돌리지 않아, 그 뒤에 누른 것이
@@ -449,7 +499,7 @@ class BrowserHandovers:
                 task.cancel()
         return task.result() if task.done() else None
 
-    async def _draw(self, handover: _Handover) -> tuple[bytes, str, int]:
+    async def _draw(self, handover: _Handover) -> tuple[bytes, str, int, int]:
         while True:
             host = _host(handover.session.page.url)
             image = await self._capture(handover)
@@ -462,7 +512,7 @@ class BrowserHandovers:
         if moved != handover.info:
             await self._announce(moved, moved=True)
             handover.info = moved
-        return image, host, 0 if handover.dialogs else handover.wait_ms()
+        return image, host, handover.wait_ms(), len(handover.shown)
 
     @staticmethod
     async def _shoot(cdp: Any) -> dict[str, Any] | None:
@@ -489,11 +539,12 @@ class BrowserHandovers:
     async def _capture(self, handover: _Handover) -> bytes:
         from playwright.async_api import Error as PlaywrightError
 
-        rested = 0.0
+        rested, again = 0.0, True
         while not handover.dialogs:
             page = handover.session.page
             try:
                 cdp = await self._window(handover, waits=False)
+                showing = handover.showing()
                 shot = await self._unless_dialog(handover, self._shoot(cdp))
             except PlaywrightError:
                 # 창이 닫혔으면 남은 창을 그린다. 남은 창이 없으면 기다려도 그릴 것이 없다.
@@ -503,8 +554,14 @@ class BrowserHandovers:
                 await asyncio.sleep(0.05)
                 rested += 0.05
                 continue
-            if shot is not None:
-                handover.behind_at = min(handover.behind_at, asyncio.get_running_loop().time())
+            if shot is not None and showing != handover.showing() and again:
+                # 그리는 사이 주소가 바뀌어 어느 쪽 그림인지 알 수 없다. 계속 바뀌는 페이지도 있으므로 한 번만 다시 그린다.
+                again = False
+            elif shot is not None:
+                now = asyncio.get_running_loop().time()
+                handover.behind_at = min(handover.behind_at, now)
+                if not handover.shown or handover.shown[-1][0] != showing:
+                    handover.shown.append((showing, now))
                 return base64.b64decode(shot["data"])
         dialog = handover.dialogs[0]
         asks_us = isinstance(dialog, _Resend)
@@ -524,7 +581,9 @@ class BrowserHandovers:
         handover.dialog_sent = handover.dialogs[:1] == [dialog]
         return image
 
-    async def _apply(self, handover: _Handover, action: s.BrowserInput, sent_at: float) -> None:
+    async def _apply(
+        self, handover: _Handover, action: s.BrowserInput, sent_at: float, screen: int | None
+    ) -> None:
         from playwright.async_api import Error as PlaywrightError
 
         # 창의 단추를 여러 번 누르면 뒤의 것은 창 뒤의 결제 버튼에 떨어진다. 그 버튼에 커서가 있으면 엔터도 그것을 누른다.
@@ -537,6 +596,15 @@ class BrowserHandovers:
             if sent_at - handover.answered_at < REPEAT_SECONDS:
                 handover.behind_at = math.inf
             return
+        # 앞 화면을 보고 누른 것이 그사이 열린 페이지의 같은 자리에 있는 결제 버튼을 누르지 않게 한다.
+        points = isinstance(action, s.BrowserTap | s.BrowserDrag)
+        enters = isinstance(action, s.BrowserKey) and action.key == "Enter"
+
+        def moved() -> bool:
+            return (points or enters) and not handover.saw(screen, sent_at, 3 if points else 2)
+
+        if not handover.dialogs and moved():
+            raise HandoverMoved(MOVED)
         window, host = handover.session.window, _host(handover.session.page.url)
         # 기다리는 사이 창이 없어져도, 창에 하려던 것이 새 화면의 버튼을 누르지 않게 한다.
         asked = bool(handover.dialogs)
@@ -570,16 +638,20 @@ class BrowserHandovers:
         view = (await cdp.send("Page.getLayoutMetrics"))["cssVisualViewport"]
         width, height = view["clientWidth"], view["clientHeight"]
         mouse, keyboard = page.mouse, page.keyboard
-        presses = types or (isinstance(action, s.BrowserKey) and action.key == "Enter")
-        if isinstance(action, s.BrowserTap | s.BrowserDrag):
+        presses = types or enters
+        hosts: list[str] = []
+        if points:
             hosts, presses = await self._at(page, action.x * width, action.y * height)
-            if isinstance(action, s.BrowserTap):
-                window.press(page, *hosts)
 
         async def act() -> None:
             # 엔터나 버튼으로 페이지가 넘어가기 전에, 사이트가 고쳐 쓴 것까지 읽어 둔다.
             if was_writing and not writing:
                 await self._remember_written(handover.session, page)
+            # 다음 페이지가 늦으면 위의 일들이 그 페이지가 열릴 때까지 기다린다.
+            if moved():
+                raise HandoverMoved(MOVED)
+            if isinstance(action, s.BrowserTap):
+                window.press(page, *hosts)
             # 누를 자리를 보는 사이 묻는 창이 떴으면, 이 누르기가 다음 새로 고침을 허락하지 않는다.
             if presses and not handover.dialogs:
                 window.presses()

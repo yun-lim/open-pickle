@@ -53,6 +53,8 @@ class HandoverSessionTest {
     private var listed = "[]"
     private var site: String? = null
     private var wait: () -> Long? = { null }
+    private var screen: String? = null
+    private val numbers = mutableListOf<String?>()
 
     private val http =
         OkHttpClient.Builder().dispatcher(Dispatcher(inline)).addInterceptor { chain ->
@@ -63,6 +65,7 @@ class HandoverSessionTest {
                 else -> Buffer().also { request.body!!.writeTo(it) }.readUtf8()
             }
             seen += what
+            if (what.startsWith("{\"type")) numbers += request.header("X-Handover-Screen")
             val code = status(what)
             if (code == 0) throw IOException("offline")
             val body = when {
@@ -73,6 +76,7 @@ class HandoverSessionTest {
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
                 .apply { site?.let { header("X-Handover-Site", it) } }
                 .apply { wait()?.let { header("X-Handover-Wait-Ms", "$it") } }
+                .apply { screen?.let { header("X-Handover-Screen", it) } }
                 .body(body.toResponseBody()).build()
         }.build()
 
@@ -185,6 +189,29 @@ class HandoverSessionTest {
         assertNull(session.trouble)
         assertEquals(1, inputs().size)
         assertTrue(session.send(tap))
+    }
+
+    @Test fun `a tap says which screen the finger went down on`() = runTest {
+        screen = "1"
+        open()
+        val before = session.frame
+        screen = "2"
+        advanceTimeBy(1_001)
+        // 손을 댄 뒤 새 페이지가 왔다. 서버가 그것을 알고 누르지 않게 앞 그림의 번호를 보낸다.
+        status = { if (it.contains("tap")) 412 else 200 }
+        assertTrue(session.send(HandoverInput.Tap(0.5f, 0.5f), before))
+        assertTrue(session.send(HandoverInput.Text("fixture")))
+        runCurrent()
+        assertEquals(listOf("1"), numbers)
+        assertEquals("화면이 바뀌어 누르지 않았습니다. 다시 눌러 주세요.", session.trouble)
+        // 새 화면을 보고 누를 때까지 남긴다.
+        advanceTimeBy(1_001)
+        assertNotNull(session.trouble)
+        status = { 200 }
+        assertTrue(session.send(HandoverInput.Tap(0.5f, 0.5f)))
+        runCurrent()
+        assertEquals(listOf("1", "2"), numbers)
+        assertNull(session.trouble)
     }
 
     @Test fun `what was written is kept while taps do not count`() = runTest {

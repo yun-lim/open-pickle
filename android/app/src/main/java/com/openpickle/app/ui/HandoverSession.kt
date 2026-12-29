@@ -38,6 +38,7 @@ private const val NOT_OPENED = "직접 확인할 화면을 불러오지 못했�
 private const val OPENS_NEXT = "이 화면을 닫으면 방금 누른 직접 확인이 열립니다."
 private const val NOT_YET = "화면이 바뀌고 있습니다. 새 화면이 오면 다시 눌러 주세요."
 private const val WAIT = "잠시 뒤 눌러 주세요."
+private const val MOVED = "화면이 바뀌어 누르지 않았습니다. 다시 눌러 주세요."
 private val eventJson = Json { ignoreUnknownKeys = true }
 
 /** 사용자를 기다리는 브라우저 화면들과 지금 연 화면. 끝난 것은 [onStatus] 로 한 번만 알린다. */
@@ -247,9 +248,9 @@ internal class HandoverSessions(private val scope: CoroutineScope) {
 
 /**
  * 서버가 보낸 화면. [after] 는 이 그림을 청하기 전에 끝난 입력의 수다.
- * [site] 는 그림에 나온 페이지의 호스트이고, 서버가 알려 주지 않으면 null 이다.
+ * [site] 는 그림에 나온 페이지의 호스트이고, [screen] 은 그 페이지의 번호다. 서버가 알려 주지 않으면 null 이다.
  */
-internal class Frame(val jpeg: ByteArray, val site: String?, val after: Int)
+internal class Frame(val jpeg: ByteArray, val site: String?, val after: Int, val screen: String? = null)
 
 /**
  * 연 화면 하나. [watch] 가 화면을 계속 받고 [work] 가 입력을 누른 순서대로 하나씩 보낸다.
@@ -273,7 +274,7 @@ internal class HandoverSession(
     /** 마지막 입력을 하지 못한 이유. */
     var notice by mutableStateOf<String?>(null)
 
-    /** 방금 답한 창 뒤의 화면이라, 눌러도 서버가 아직 받지 않는다. */
+    /** 막 뜬 창이거나 방금 답한 창 뒤의 화면이라, 눌러도 서버가 아직 받지 않는다. */
     private var holding by mutableStateOf(false)
 
     /** 지금 할 수 없는 이유 가운데 사용자에게 보일 것. */
@@ -328,7 +329,9 @@ internal class HandoverSession(
         notice = null
         sent++
         return steps.trySend(
-            Step("전달됐는지 확인하지 못했습니다. 화면을 보고 이어서 해 주세요.", input = true) { client.send(id, input) },
+            Step("전달됐는지 확인하지 못했습니다. 화면을 보고 이어서 해 주세요.", input = true) {
+                client.send(id, input, seen?.screen)
+            },
         ).isSuccess
     }
 
@@ -371,7 +374,7 @@ internal class HandoverSession(
             val after = settled
             when (val reply = screen()) {
                 is HandoverReply.Ok -> {
-                    val next = Frame(reply.value, reply.site, after)
+                    val next = Frame(reply.value, reply.site, after, reply.screen)
                     frame = next
                     problem = null
                     if (notice == NOT_YET && isCurrent(next)) notice = null
@@ -415,6 +418,7 @@ internal class HandoverSession(
             when (reply) {
                 HandoverReply.Ended -> onEnd(null)
                 HandoverReply.SignInRequired -> notice = SIGN_IN
+                HandoverReply.Moved -> notice = MOVED
                 HandoverReply.Rejected -> notice = "지금 화면에서는 할 수 없습니다."
                 else -> notice = step.failed
             }

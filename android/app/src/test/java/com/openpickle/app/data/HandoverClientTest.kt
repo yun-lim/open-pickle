@@ -34,12 +34,14 @@ class HandoverClientTest {
         location: String? = null,
         site: String? = null,
         wait: String? = null,
+        screen: String? = null,
     ) = HandoverClient(ConnectionSettings(url, "fixture-only"), OkHttpClient.Builder().addInterceptor { chain ->
         requests += chain.request()
         Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
             .code(status).message("Synthetic fixture").apply { location?.let { header("Location", it) } }
             .apply { site?.let { header("X-Handover-Site", it) } }
             .apply { wait?.let { header("X-Handover-Wait-Ms", it) } }
+            .apply { screen?.let { header("X-Handover-Screen", it) } }
             .body(body.toResponseBody("application/octet-stream".toMediaType())).build()
     }.build())
 
@@ -84,6 +86,19 @@ class HandoverClientTest {
             runBlocking { (client(wait = millis).screen("hov_1") as HandoverReply.Ok).waitMillis }
         assertEquals(1_500, wait("1500"))
         listOf("0", null, "", "1.5").forEach { assertEquals(0, wait(it)) }
+    }
+
+    @Test fun `an input says which picture it was made on`() = runBlocking {
+        fun screen(number: String?) = runBlocking { (client(screen = number).screen("hov_1") as HandoverReply.Ok).screen }
+        assertEquals("3", screen("3"))
+        assertEquals(null, screen(null))
+        val tap = HandoverInput.Tap(0.5f, 0.25f)
+        client(204).send("hov_1", tap, "3")
+        assertEquals("3", requests.last().header("X-Handover-Screen"))
+        assertEquals(HandoverReply.Moved, client(412).send("hov_1", tap, "3"))
+        // 번호를 알려 주지 않는 옛 서버에는 보내지 않는다.
+        client(204).send("hov_1", tap)
+        assertEquals(null, requests.last().header("X-Handover-Screen"))
     }
 
     @Test fun `the list is read again when the server had closed the idle connection`() = runBlocking {
