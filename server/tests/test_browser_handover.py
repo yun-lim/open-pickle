@@ -1887,7 +1887,7 @@ async def test_the_screen_comes_while_the_next_page_is_slow(phone, shop, monkeyp
     """결제를 처리하느라 다음 페이지가 늦어도 지금 화면을 받는다. 그리는 사이 거쳐 가는 페이지가 열려도 그렇다."""
     monkeypatch.setattr(browser_handover, "ACTION_SECONDS", 5)
     held.other = lambda path: PHONE + (
-        "<script>location = '/slow'</script>" if path == "/held"
+        "<h1>처리하고 있습니다</h1><script>location = '/slow'</script>" if path == "/held"
         else f"""<button style="top:100px" onclick="location = '{through or '/slow'}'">결제</button>"""
     )
     await phone.call("browser_visit", url=shop[0])
@@ -1901,6 +1901,31 @@ async def test_the_screen_comes_while_the_next_page_is_slow(phone, shop, monkeyp
     assert "GET /slow" in shop[1] and not phone.window.url.endswith("/slow")
     held.slow.set()
     await settled(lambda: asyncio.sleep(0, phone.window.url.endswith("/slow")))
+    await phone.handovers.finish(handover.id, "done")
+    await running
+
+
+async def test_waiting_for_the_next_page_is_not_a_failure(phone, shop, monkeypatch):  # noqa: F811
+    """보일 것이 없는 페이지는 다음 페이지가 열릴 때까지 그림이 오지 않고, 열리는 순간에는 오류가 나기도 한다."""
+    from playwright.async_api import Error as PlaywrightError
+
+    monkeypatch.setattr(browser_handover, "MOVING_SECONDS", 0.2)
+    shoot, waits = BrowserHandovers._shoot, [0.5]
+
+    async def moving(cdp):
+        if waits:
+            await asyncio.sleep(waits.pop())
+            raise PlaywrightError("Unable to capture screenshot")
+        return await shoot(cdp)
+
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    monkeypatch.setattr(BrowserHandovers, "_shoot", staticmethod(moving))
+    await phone.screen(handover)
+    # 오류만 이어지면 그만둔다.
+    waits.extend([0] * 20)
+    with pytest.raises(HandoverError):
+        await phone.screen(handover)
     await phone.handovers.finish(handover.id, "done")
     await running
 

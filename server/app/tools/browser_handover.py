@@ -46,7 +46,7 @@ PIXEL_RATIO = 2
 JPEG_QUALITY = 70
 ACTION_SECONDS = 10
 READ_SECONDS = 60
-# 새 페이지로 바뀌는 동안 그림을 받지 못하면 이만큼까지 다시 그린다.
+# 새 페이지로 바뀌는 동안 그리다 오류가 나면 이만큼까지 쉬며 다시 그린다. 다음 페이지를 기다린 시간은 세지 않는다.
 MOVING_SECONDS = 3
 REASON_MAX_CHARS = 200
 READ_FIELD_SECONDS = 2
@@ -489,8 +489,7 @@ class BrowserHandovers:
     async def _capture(self, handover: _Handover) -> bytes:
         from playwright.async_api import Error as PlaywrightError
 
-        loop = asyncio.get_running_loop()
-        gives_up = loop.time() + MOVING_SECONDS
+        rested = 0.0
         while not handover.dialogs:
             page = handover.session.page
             try:
@@ -499,12 +498,13 @@ class BrowserHandovers:
             except PlaywrightError:
                 # 창이 닫혔으면 남은 창을 그린다. 남은 창이 없으면 기다려도 그릴 것이 없다.
                 gone = page.is_closed() and handover.session.page is page
-                if gone or loop.time() > gives_up:
+                if gone or rested > MOVING_SECONDS:
                     raise
                 await asyncio.sleep(0.05)
+                rested += 0.05
                 continue
             if shot is not None:
-                handover.behind_at = min(handover.behind_at, loop.time())
+                handover.behind_at = min(handover.behind_at, asyncio.get_running_loop().time())
                 return base64.b64decode(shot["data"])
         dialog = handover.dialogs[0]
         asks_us = isinstance(dialog, _Resend)
