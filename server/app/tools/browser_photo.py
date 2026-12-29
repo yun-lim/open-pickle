@@ -40,6 +40,7 @@ from .browser_session import (
     is_private,
     request_address,
 )
+from .browser_worker import read_value
 from .files import room_for_file
 from .registry import Tool, ToolError
 
@@ -496,7 +497,7 @@ class PagePhotos:
         hidden = shifted = False
         cut = True
         wanted, above, left, tall, scale = 0, 0, 0, 0, 0.0
-        while step := await scroller.evaluate(STEP_JS, [wanted, above, IMAGES_MS]):
+        while step := await read_value(scroller, STEP_JS, [wanted, above, IMAGES_MS]):
             if not strips:
                 tall = step["tall"]
                 left = step["to"] if step["covered"] else min(tall, MAX_HEIGHT)
@@ -519,7 +520,7 @@ class PagePhotos:
         view, word = await self._find(session, page, around)
         frame, handle = view.frame, view.seen.handle
         width, height = page.viewport_size["width"], page.viewport_size["height"]
-        top, bottom = await page.evaluate(ROOM_JS)
+        top, bottom = await read_value(page, ROOM_JS)
         text = (await handle.evaluate_handle("({spots}, n) => spots[n][0]", word)).as_element()
         least = [word, PART_WIDTH, PART_HEIGHT, bottom - top]
         block = (await handle.evaluate_handle(BLOCK_JS, least)).as_element()
@@ -528,16 +529,16 @@ class PagePhotos:
             await target.evaluate("el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
             # 다른 사이트의 프레임 안에 있으면 바깥 페이지도 옮긴다.
             await target.scroll_into_view_if_needed(timeout=FRAME_SECONDS * 1000)
-        cut = (await block.evaluate(BOX_JS))[3] > bottom - top
+        cut = (await read_value(block, BOX_JS))[3] > bottom - top
         if cut:
             # 덩어리가 길면 그 안에서 글이 있는 줄로 옮긴다.
             await handle.evaluate(LINE_JS, word)
         # 머리띠와 막대 사이의 가운데로
         await page.evaluate("y => scrollBy({top: y, behavior: 'instant'})", (height - top - bottom) / 2)
         await page.evaluate(DRAWN_JS, IMAGES_MS)
-        top, bottom = await page.evaluate(ROOM_JS)
+        top, bottom = await read_value(page, ROOM_JS)
         now = next((one for one in await self._look(page) if one.frame is frame), None)
-        found = now and now.place(tuple(await block.evaluate(BOX_JS)))
+        found = now and now.place(tuple(await read_value(block, BOX_JS)))
         if not found or not _overlap(found, (0, 0, width, height)):
             raise ToolError("그 글이 있는 곳은 지금 화면에 보이지 않아 찍지 못했습니다")
         if not _overlap(found, (0, top, width, bottom - top)):
@@ -608,11 +609,11 @@ class PagePhotos:
     async def _see(self, frame: Any) -> _Seen:
         async with asyncio.timeout(FRAME_SECONDS if frame.parent_frame else PAGE_SECONDS):
             handle = await frame.evaluate_handle(SEE_JS)
-            return _Seen(handle, **await handle.evaluate("({seen}) => seen"))
+            return _Seen(handle, **await read_value(handle, "({seen}) => seen"))
 
     async def _owner(self, frame: Any) -> dict[str, Any]:
         async with asyncio.timeout(FRAME_SECONDS):
-            return await (await frame.frame_element()).evaluate(OWNER_JS)
+            return await read_value(await frame.frame_element(), OWNER_JS)
 
     async def _look(self, page: Any) -> list[_View]:
         """맨 위 페이지와, 보이는 프레임마다 읽은 것과 자리."""

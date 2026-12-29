@@ -37,6 +37,8 @@ REDACTED_FIELDS = {
     "username", "password", "number", "holder", "value", "name", "line1", "line2", "phone",
 }
 MIN_REDACTED_LENGTH = 4
+# 페이지나 우리 스크립트가 글을 자르다 반쪽만 남긴 그림 글자(😀). UTF-8 로 적을 수 없다.
+HALF_CHARACTER = re.compile(r"[\ud800-\udfff]")
 # 카드의 달과 해를 한 칸에 적는 곳에 넣는 08/29. 저장하지 않고 넣을 때 만든다.
 EXPIRY = "expiry"
 INJECTED = "vault.injected"
@@ -287,10 +289,13 @@ class Vault:
         return [m.span() for pattern in self._injected.values() for m in pattern.finditer(text)]
 
     def redact(self, text: str) -> str:
-        """주입한 적이 있는 값을 가린다. 툴 결과를 저장하거나 모델에 보내기 전에 쓴다."""
+        """주입한 적이 있는 값을 가린다. 툴 결과를 저장하거나 모델에 보내기 전에 쓴다.
+
+        적을 수 없는 반쪽 글자도 뺀다. 하나라도 있으면 저장하거나 보낼 때 답 전체가 실패한다.
+        """
         for value in sorted(self._injected, key=len, reverse=True):
             text = self._injected[value].sub(REDACTED, text)
-        return text
+        return HALF_CHARACTER.sub("", text)
 
 
 def vault_list_tool(vault: Vault) -> Tool:

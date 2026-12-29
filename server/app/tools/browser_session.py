@@ -44,6 +44,7 @@ from .browser_worker import (
     BrowserToolError,
     WebPageReader,
     is_domain_allowed,
+    read_value,
 )
 from .card_fields import CARD_FIELDS, DoesNotFit, write_card
 from .human_check import find_human_check
@@ -281,7 +282,7 @@ ELEMENT_SELECTOR = (
 )
 
 DESCRIBE_JS = """
-(elements, texts = new Map(), size = text => text.replace(/\\s+/g, '').length, forms = new Map()) => elements.map(el => {
+(elements, texts = new WeakMap(), size = text => text.replace(/\\s+/g, '').length, forms = []) => elements.map(el => {
   const tag = el.tagName.toLowerCase();
   const type = tag === 'input' || tag === 'button' ? (el.type || '').toLowerCase() : '';
   const rect = el.getBoundingClientRect();
@@ -314,11 +315,11 @@ DESCRIBE_JS = """
   let sends = null;
   if ((el.form?.getAttribute('method') || '').toLowerCase() === 'get') {
     const submits = b => ['submit', 'image'].includes(b.type);
-    if (!forms.has(el.form)) forms.set(el.form, {
-      number: forms.size, known: new Map(),
+    if (!forms.some(one => one.form === el.form)) forms.push({
+      form: el.form, number: forms.length, told: false, known: new WeakMap(),
       parts: [...el.form.getRootNode().querySelectorAll('button, input, select, textarea')].filter(b => b.form === el.form),
     });
-    const {number, known, parts} = forms.get(el.form), key = submits(el) ? el : el.form;
+    const at = forms.find(one => one.form === el.form), {number, known, parts} = at, key = submits(el) ? el : el.form;
     if (!known.has(key)) {
       const button = submits(el) ? el : parts.find(submits), url = el.form.getAttribute('action') || '';
       const inside = button ? [button, ...button.querySelectorAll('[alt], [aria-label], [title]')] : [];
@@ -342,13 +343,14 @@ DESCRIBE_JS = """
         to: URL.canParse(url, document.baseURI) ? new URL(url, document.baseURI).href : '',
         // 버튼이 수백 개인 폼도 있어 칸의 이름은 폼마다 한 번만 모아 처음 것에만 적는다.
         form: number,
-        fields: known.size ? null : parts.map(field => [
+        fields: at.told ? null : parts.map(field => [
           field.getAttribute('aria-label'), field.placeholder, field.getAttribute('name'), field.id,
           field.getAttribute('autocomplete'), ...[...(field.labels || [])].map(label => label.textContent),
         ].filter(Boolean).join(' ')),
       });
     }
     sends = known.get(key) || null;
+    at.told ||= !!sends;
   }
   const writes = kind === 'field' || kind === 'password';
   const masked = kind === 'password' || (style.webkitTextSecurity || 'none') !== 'none';
@@ -1457,7 +1459,7 @@ class BrowserSessions:
                 continue
             try:
                 handles = await frame.query_selector_all(ELEMENT_SELECTOR)
-                infos = await frame.evaluate(DESCRIBE_JS, handles)
+                infos = await read_value(frame, DESCRIBE_JS, handles)
                 if index == 0:
                     document = page, await frame.evaluate("globalThis.performance?.timeOrigin")
             except Exception:
@@ -1965,7 +1967,7 @@ class BrowserSessions:
         same = _host(session.page.url) == session.site
         for _, element in plan if same else []:
             try:
-                info = (await element.frame.evaluate(DESCRIBE_JS, [element.handle]))[0]
+                info = (await read_value(element.frame, DESCRIBE_JS, [element.handle]))[0]
                 index = session.page.frames.index(element.frame)
             except Exception:
                 same = False

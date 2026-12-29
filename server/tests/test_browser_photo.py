@@ -24,7 +24,7 @@ from . import test_browser_session
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
 from .test_browser_egress import connect_public_to_local, public_resolver
 from .test_browser_handover import USER_ID, phone  # noqa: F401
-from .test_browser_session import shop  # noqa: F401
+from .test_browser_session import OWN_MAP, shop  # noqa: F401
 from .test_runtime import wait_for_task
 
 pytestmark = pytest.mark.skipif(
@@ -331,6 +331,15 @@ async def test_a_part_is_cut_out_without_the_header(camera, shop):  # noqa: F811
         with pytest.raises(ToolError, match=next(iter(wrong))):
             await camera.take(**wrong)
     assert len(camera.made) == 1
+
+
+async def test_a_page_that_replaced_map_is_photographed(camera, shop, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(test_browser_session, "page_for", lambda *request: OWN_MAP + page_for(*request))
+    await camera.phone.call("browser_visit", url=f"{shop[0]}/long")
+    whole = await camera.take()
+    assert whole.height / whole.width == pytest.approx(2500 / 1280, abs=0.01)
+    part = await camera.take(around="접수번호")
+    assert part.height / part.width < 0.2
 
 
 async def test_a_line_inside_one_long_element_is_found(camera, shop):  # noqa: F811

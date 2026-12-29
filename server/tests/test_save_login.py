@@ -407,6 +407,7 @@ ENTERS = {
     # 폼이 스스로 보내지 않고 스크립트가 누른다.
     "script": ('<button type="button">회원 탈퇴</button>', True),
     "login": (BUTTON, False),
+    "login where the page replaced Map": (test_browser_session.OWN_MAP + BUTTON, False),
     "login beside another": (f'{BUTTON}<button type="button">취소</button>', False),
     "login in another form": (f"{BUTTON}</form><form><button>주문하기</button>", False),
 }

@@ -7,6 +7,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .browser_worker import read_value
+
 CARD_FIELDS = ("number", "exp_month", "exp_year", "expiry")
 MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 # 칸이 받는 글자 수, 이름, 선택지와, 같은 폼에서 바로 앞에 있는 칸들과 이 칸부터 이어지는 칸들이 받는 글자 수와 든 글
@@ -34,7 +36,7 @@ class DoesNotFit(ValueError):
 
 async def write_card(handle: Any, field: str, value: str, timeout: int) -> None:
     """값을 적거나 고른다. 맞는 선택지가 없거나 칸에 다 들어가지 않으면 오류를 낸다. 오류에는 값이 들어 있을 수 있다."""
-    found = await handle.evaluate(FIELD_JS)
+    found = await read_value(handle, FIELD_JS)
     if found["options"]:
         await handle.select_option(index=_option(found["options"], field, value), timeout=timeout)
     elif field == "number":
@@ -67,7 +69,7 @@ async def _write_number(handle: Any, number: str, found: dict[str, Any], timeout
     else:
         await handle.fill(number, timeout=timeout)
     # 글자 수를 적어 두지 않고 스크립트로 자르는 칸도 있다. 사이트가 * 로 가려 보이는 칸은 확인할 수 없다.
-    texts = [text for _, text in (await handle.evaluate(FIELD_JS))["boxes"]]
+    texts = [text for _, text in (await read_value(handle, FIELD_JS))["boxes"]]
     if re.search(r"[*•●]", "".join(texts[: count or 1])) is None and not re.sub(r"\D", "", "".join(texts)).startswith(left):
         raise DoesNotFit
 

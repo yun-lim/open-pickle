@@ -267,7 +267,7 @@ class BrowserHandovers:
         now = utcnow()
         size = session.page.viewport_size
         async with asyncio.timeout(ACTION_SECONDS):
-            title = session.hide(await session.page.title())
+            title = self._sessions.hide(session, await session.page.title())
         handover = _Handover(
             s.BrowserHandover(
                 id=new_id("hov"),
