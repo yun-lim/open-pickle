@@ -6,6 +6,7 @@ from logins import able, cards, clean, everything, items, open_sheet
 from sheets import SECRET, black, edits, has, hide_ime, sheet, to_chat
 from paying import type_in, fill
 from paying import screen, inside, connect
+MENU = ("Paste", "Copy", "Cut", "Select all", "붙여넣기", "복사", "잘라내기", "전체 선택", "모두 선택")
 NEED, BOTH, KEY = "^로그인 필요$", "저장하고 로그인", "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
 ALSO, WARN = "이어서 인증번호를 물으면 이 키로 만든 인증 앱 코드도 넣습니다", "중요한 계정은 적지 않는 편이 좋습니다"
 
@@ -20,10 +21,18 @@ def drag_up(): swipe(.6, .35, 500, 1.2)
 def windows():
     """떠 있는 창을 모두 읽는다. 붙여넣기 메뉴는 앱의 창과 다른 창이라 보통의 dump 에는 없다."""
     sh("rm", "-f", "/sdcard/w.xml"); print("windows:", sh("uiautomator", "dump", "--windows", "/sdcard/w.xml")[-120:], flush=True)
-    x = adb("exec-out", "cat", "/sdcard/w.xml"); return list(lib.E.fromstring(x).iter("node")) if x.startswith(b"<?xml") else []
+    x = adb("exec-out", "cat", "/sdcard/w.xml"); root = lib.E.fromstring(x) if x.startswith(b"<?xml") else None
+    return [] if root is None else [w for w in root.iter("window") if not (w.get("type") == "2" or "INPUT_METHOD" in (w.get("type") or ""))]
+def menu(name):
+    """떠 있는 창마다 붙여넣기 메뉴의 말이 있으면 그 노드를 준다. 자판의 창은 앱이 정할 수 없어 뺀다. 창의 목록은 기록에 남긴다."""
+    found = []
+    for w in windows():
+        mine = [n for n in w.iter("node") if (n.get("text") or n.get("content-desc") or "") in MENU]; found += mine
+        print("window:", name, dict(w.attrib), len(list(w.iter("node"))), [(n.get("package"), n.get("text") or n.get("content-desc"), n.get("bounds")) for n in mine], flush=True)
+    return found
 def hold(i):
-    """i 번째 칸을 길게 누르고, 떠 있는 모든 창의 글을 준다."""
-    hide_ime(); x, y = center(edits()[i]); sh("input", "swipe", str(x), str(y), str(x), str(y), "900"); time.sleep(2); found = windows(); return found, seen(found)
+    """i 번째 칸을 길게 누르고, 그 뒤에 뜬 메뉴를 준다."""
+    hide_ime(); x, y = center(edits()[i]); sh("input", "swipe", str(x), str(y), str(x), str(y), "900"); time.sleep(2); return menu(f"field {i}")
 def copy_key():
     tap(f"^{INPUT}$"); time.sleep(.8); type_in(KEY); sh("input", "keycombination", "113", "29"); time.sleep(.5); sh("input", "keycombination", "113", "31"); time.sleep(1); sh("input", "keyevent", "67"); time.sleep(.5); hide_ime()
 
@@ -57,10 +66,10 @@ def codes():
     tap("^닫기$"); time.sleep(2); tap("^shop\\.example 고치기$"); time.sleep(2); s = seen(); log("고치기: 키가 없는 항목에는 지우는 버튼이 없다", "저장해 둔 설정 키 지우기" not in s, s); fill(2, "123456"); tap("^볼트에 저장$"); ok = find("인증 앱 설정 키로 읽을 수 없어", 20) is not None; log("고치기: 앱에 나온 숫자를 적으면 까닭을 알리고 저장하지 않는다", ok and [sorted(i["fields"]) for i in items()] == [["password", "username"]], seen())
     # 붙여넣기
     restart(); find("^실시간 연결됨$", 30); clean(); restart(); find("^실시간 연결됨$", 30); time.sleep(3); copy_key(); ask("/app"); find(NEED, 40); open_sheet()
-    paste = lambda s: has(s, "Paste") or has(s, "붙여넣기"); (_, a), (_, b) = hold(0), hold(1); found, c = hold(2); clip = sh("dumpsys", "clipboard"); print("clipboard:", KEY in clip, len(clip), flush=True); log("붙여넣기: 키 칸에만 메뉴가 뜬다", not paste(a) and not paste(b) and paste(c), dict(id=a[-6:], pw=b[-6:], key=c[-6:]))
-    n = next((n for n in found if re.search("^(Paste|붙여넣기)$", n.get("text") or n.get("content-desc") or "")), None)
+    names = lambda found: [n.get("text") or n.get("content-desc") for n in found]; left = names(menu("before")); a, b, c = hold(0), hold(1), hold(2); log("붙여넣기: 키 칸에만 메뉴가 뜬다", not left and not a and not b and bool({"Paste", "붙여넣기"} & set(names(c))), dict(before=left, id=names(a), pw=names(b), key=names(c)))
+    n = next((n for n in c if (n.get("text") or n.get("content-desc")) in ("Paste", "붙여넣기")), None)
     if n is not None: click(n)
-    time.sleep(1.5); s = seen(nodes(True)); log("붙여넣기: 키가 가려진 채 들어가고 복사는 없다", has(s, "•" * 32) and not has(s, KEY) and not (any(x in ("Copy", "Cut", "복사", "잘라내기") for x in c)), (s, c[-6:]))
+    time.sleep(1.5); s = seen(nodes(True)); log("붙여넣기: 키가 가려진 채 들어가고 복사는 없다", has(s, "•" * 32) and not has(s, KEY) and not {"Copy", "Cut", "복사", "잘라내기"} & set(names(c)), (s, names(c)))
     tap("^닫기$"); time.sleep(1); clean()
     log("키와 코드가 대화, 볼트 목록, 서버 기록에 없다", KEY not in everything() and "환영합니다 " not in json.dumps(server_texts(50), ensure_ascii=False) and KEY not in open("server.log", errors="ignore").read(), server_texts(12))
 
