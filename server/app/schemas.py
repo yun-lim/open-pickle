@@ -669,6 +669,65 @@ class LoginRequestFinish(APIModel):
     result: Literal["direct", "canceled"]
 
 
+# --- 폰에서 찾기 ---
+
+
+class PhoneLookup(APIModel):
+    """앱이 폰 안에서 찾을 것. 연락처는 names 가운데 하나라도 맞는 사람, 일정은 start 부터 end 전까지다."""
+
+    id: str
+    kind: Literal["contacts", "calendar"]
+    names: list[str] = []
+    start: datetime | None = None
+    end: datetime | None = None
+    # 제목, 장소, 설명에 이 낱말이 있는 일정만. 비어 있으면 모두다.
+    query: str = ""
+    # 돌려줄 수의 상한
+    limit: int
+
+
+PhoneText = Annotated[str, Field(max_length=500)]
+
+
+class PhoneNumber(APIModel):
+    number: PhoneText
+    # 휴대전화, 집, 회사
+    label: PhoneText = ""
+
+
+class PhoneContact(APIModel):
+    name: PhoneText
+    nickname: PhoneText = ""
+    company: PhoneText = ""
+    title: PhoneText = ""
+    phones: list[PhoneNumber] = Field(default=[], max_length=10)
+    emails: list[PhoneText] = Field(default=[], max_length=10)
+
+
+class PhoneEvent(APIModel):
+    title: PhoneText
+    # 2027-01-18T10:00+09:00. 종일 일정은 2027-01-18 이고 end 는 마지막 날이다.
+    start: PhoneText
+    end: PhoneText
+    location: PhoneText = ""
+    description: PhoneText = ""
+    # 일정이 들어 있는 캘린더의 이름
+    calendar: PhoneText = ""
+
+
+class PhoneAnswer(APIModel):
+    """앱의 답. asking 은 폰에 권한 창을 띄웠다는 뜻이고, 앱은 사용자가 고른 뒤 다시 답한다.
+
+    denied 는 권한을 거절함, off 는 앱 설정에서 끔, closed 는 권한을 물어야 하는데 앱이 화면에 없음이다.
+    """
+
+    status: Literal["found", "asking", "denied", "off", "closed", "failed"]
+    contacts: list[PhoneContact] = Field(default=[], max_length=10)
+    events: list[PhoneEvent] = Field(default=[], max_length=50)
+    # 상한 때문에 돌려주지 못한 것까지 센 수
+    total: int = Field(default=0, ge=0)
+
+
 # --- 외부 서비스 연결 ---
 
 
