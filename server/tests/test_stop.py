@@ -428,6 +428,34 @@ def test_nothing_new_is_started_while_stopping(talk, monkeypatch):  # noqa: F811
     assert (added, last_said(client)) == ([], SENT)
 
 
+@pytest.mark.parametrize("found", [True, False])
+def test_the_model_does_not_go_on_while_the_answer_is_being_stopped(talk, monkeypatch, found):  # noqa: F811
+    """승인받은 일이 끝난 뒤 멈추는 쪽이 태스크를 늦게 읽어도 모델이 말을 잇지 않는다. 읽지 못해 멈추지 못하면 잇는다."""
+    client, old, _ = talk([tool_reply("mail"), text_reply("끝")], [text_reply("끝")])
+    first, release = sending(client, monkeypatch)
+    stop_later(client, first)
+    store, reading, gate = client.app.state.runtime.store, [], client.portal.call(asyncio.Event)
+    read = store.get_task
+
+    async def read_late(task_id):
+        if not reading:
+            reading.append(task_id)
+            await gate.wait()
+            if not found:
+                raise RuntimeError("저장소가 답하지 않는다")
+        return await read(task_id)
+
+    monkeypatch.setattr(store, "get_task", read_late)
+    release()
+    until(lambda: reading)
+    time.sleep(0.5)
+    assert len(old) == 1
+    client.portal.call(_release, gate)
+    wait_for_task(client, first, "canceled" if found else "completed")
+    assert last_said(client) == (SENT if found else "끝\n\n[실행 기록]\n✅ mail: 승인 후 실행됨")
+    assert len(old) == (1 if found else 2)
+
+
 def saving_slowly(client, monkeypatch, saved):
     """멈추라고 한 것의 저장을 붙든다. 저장하기 시작한 횟수와, 놓아주면 저장하거나 실패하게 하는 것을 돌려준다."""
     store, saving, gate = client.app.state.runtime.store, [], client.portal.call(asyncio.Event)
