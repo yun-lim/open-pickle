@@ -16,7 +16,7 @@ index 00000000..6e9d3a9f
 +
 +class ScratchWaitTest {
 +    @Test
-+    fun wait() = runBlocking {
++    fun `기다리는 시간`() = runBlocking {
 +        val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
 +        thread(isDaemon = true) {
 +            while (true) {
