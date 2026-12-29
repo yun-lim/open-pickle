@@ -464,9 +464,9 @@ class Runtime:
     logins: LoginRequests | None = None
     # 폰의 연락처와 일정 찾기
     phone: PhoneLookups | None = None
-    # 마지막으로 연결한 앱이 그릴 수 있다고 알린 카드. 옛 앱은 알리지 않는다.
+    # 마지막으로 연결한 폰 앱이 그릴 수 있다고 알린 카드. 옛 앱은 알리지 않는다.
     app_cards: frozenset[str] = frozenset()
-    # 서버를 켠 뒤 앱이 한 번이라도 연결했는지
+    # 서버를 켠 뒤 폰 앱이 한 번이라도 연결했는지
     app_connected: asyncio.Event = field(default_factory=asyncio.Event)
     # 승인 대기 중인 태스크 코루틴이 기다리는 Future
     approval_waiters: dict[str, asyncio.Future[None]] = field(default_factory=dict)
@@ -5038,9 +5038,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return
 
         await websocket.accept()
-        rt.app_cards = frozenset(websocket.headers.get("x-app-cards", "").split(","))
-        rt.phone.connected(websocket.headers.get(PHONE_HEADER))
-        rt.app_connected.set()
+        # 맥 앱은 로그인 카드를 채우거나 폰 안을 찾지 못한다. 폰이 알린 것을 지우지 않는다.
+        if websocket.headers.get("x-app") != "mac":
+            rt.app_cards = frozenset(websocket.headers.get("x-app-cards", "").split(","))
+            rt.phone.connected(websocket.headers.get(PHONE_HEADER))
+            rt.app_connected.set()
         connection_id = new_id("ws")
         queue = rt.bus.subscribe()
         relay = Relay(rt.turns)
