@@ -137,7 +137,15 @@ from .approvals import (
     without_receipt,
     without_unasked,
 )
-from .briefing import add_briefing_once, asked_now, offer_briefing_once, renew_briefing
+from .briefing import (
+    ASKED,
+    BRIEFING,
+    add_briefing_once,
+    ask_once,
+    asked_now,
+    offer_briefing_once,
+    renew_briefing,
+)
 from .cards import plain_card
 from .config import Settings, get_settings
 from .connectors import (
@@ -1463,6 +1471,12 @@ async def _run_chat(
                 footer = receipt([o for o in outcomes if o.name != SETTLE], rt.tools)
                 if footer:
                     await on_text("\n\n" + footer if streamed else footer)
+                elif turn is not None and answer and not interrupted:
+                    # 두 답이 함께 끝나도 한 번만 권한다.
+                    async with rt.busy(ASKED):
+                        ask = await ask_once(rt.store, text, answer)
+                    if ask:
+                        await on_text("\n\n" + ask)
                 reply = "".join(streamed).strip() or (NOT_APPROVED if denied else NO_ANSWER)
                 if job is not None:
                     # 마지막 답만 전한다(JOB_NOTE). 메일을 보내지 못했어도 알아본 답은 함께 돌려준다.
@@ -4653,7 +4667,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         briefing = await add_briefing_once(rt.store) if _can_brief(result) else None
         if briefing is not None:
             await rt.publish("schedule.updated", {"schedule": briefing.model_dump(mode="json")})
-            if not briefing.enabled:
+            if briefing.prompt != BRIEFING.prompt:
+                note = (
+                    f" 고치신 '{briefing.title}' 스케줄은 그대로 두었습니다. 일정과 메일도 넣으려면 "
+                    "대화에서 말해 주세요."
+                )
+            elif not briefing.enabled:
                 note = " 아침 브리핑은 꺼져 있습니다. 대화에서 켜 달라고 하면 일정과 메일도 정리해 보냅니다."
             else:
                 # 구글 없이 쓰던 브리핑은 사용자가 평일만 받거나 한 번만 받게 바꿨을 수 있다.

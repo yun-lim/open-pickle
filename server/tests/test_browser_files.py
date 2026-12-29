@@ -102,6 +102,8 @@ PUSH = {
 link.download = '영수증.csv'; link.click()</script>""",
 }
 NEWS = "<h1>오늘의 뉴스</h1><p>날씨가 맑습니다.</p>"
+# 뒤로 돌아왔을 때만 파일을 계속 밀어 넣는다. 처음부터 그러면 다른 주소를 여는 것이 가끔 끊긴다.
+WHEN_BACK = PUSH["계속"].replace("setInterval", "performance.getEntriesByType('navigation')[0].type === 'back_forward' && setInterval")
 MORE = """<h1>발급</h1><form action="/issued" method="post"><button>발급하기</button></form>
 <a href="/news?%EC%A3%BC%EC%86%8C%EB%A1%9C">기사</a>
 <form action="/news" method="get"><input name="q" aria-label="검색어"><button>찾기</button></form>
@@ -248,6 +250,7 @@ def big(monkeypatch, endless):
             "/slow": trickle,
             "/more": MORE,
             "/issued": f"<h1>발급했습니다</h1>{PUSH['주소로']}",
+            "/again": NEWS + WHEN_BACK,
             "/twice": twice,
             "/pay": "<h1>결제창</h1>",
             "/export": file("거래내역.csv", EXPORT.encode()),
@@ -521,7 +524,7 @@ async def test_the_next_answer_does_not_get_what_the_last_one_left(desk, shop, m
 @chromium
 @pytest.mark.parametrize("action", ["scroll", "back"])
 async def test_only_what_the_user_pressed_is_attached_after_a_handover(desk, shop, action):  # noqa: F811
-    await desk.open(shop, f"/news?{quote('계속')}")
+    await desk.open(shop, f"/news?{quote('계속')}" if action == "scroll" else "/again")
     if action == "back":
         await desk.open(shop, "/tap")
     running, handover = await desk.phone.ask("화면을 봐 주세요")
