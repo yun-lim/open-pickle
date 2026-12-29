@@ -327,8 +327,8 @@ def _patterns(session: Session) -> list[re.Pattern[str]]:
     for name, value in session.vault_values:
         if name not in ("exp_month", "exp_year") and value.strip():
             patterns.append(_pattern(value))
-    if expiry := session.expiry():
-        patterns.append(expiry)
+    if session.expiry:
+        patterns.append(session.expiry)
     return patterns
 
 

@@ -12,6 +12,7 @@ import re
 import pytest
 
 from app import schemas as s
+from app.agent import IMPROVE
 from app.approvals import assess_risk
 from app.schemas import RiskLevel, VaultItemCreate
 from app.tools import browser_login
@@ -315,6 +316,12 @@ def test_the_card_stays_out_of_everything_but_the_vault(deepseek, pay, caplog): 
     assert "'field': 'number'" in audit
     for text in (json.dumps(sent, ensure_ascii=False), stored, audit, str(outbox), caplog.text, refused.text, saved.text):
         assert NUMBER not in text and "4111 1111" not in text and "MINJUN" not in text and not re.search(r"(?<![\w.])737(?!\w)", text)
+    # 공개 저장소에 올리는 개선 요청에도 적지 못한다.
+    improve = runtime.tools.get(IMPROVE).handler
+    for shown in ("4111 1111 1111 1111", "KIM MINJUN", "08/39"):
+        with pytest.raises(ToolError, match="볼트 값이나") as told:
+            app.portal.call(improve, {"kind": "화면", "title": "결제 카드", "body": f"결제 화면에 {shown} 이 보인다"})
+        assert shown not in str(told.value)
 
 
 def test_what_was_not_rewritten_stays(client):  # noqa: F811
