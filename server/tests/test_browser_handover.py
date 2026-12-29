@@ -10,6 +10,7 @@ import logging
 import os
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -1822,54 +1823,84 @@ async def test_a_corrected_value_is_hidden_as_it_was_sent(phone, shop, path):  #
     assert "kim-user1" not in result and "S3cret-pwY" not in result
 
 
-@pytest.mark.parametrize("moves", ["link", "closes"])
-async def test_the_screen_comes_while_the_page_moves_on(phone, shop, monkeypatch, moves):  # noqa: F811
-    """앱은 누르자마자 화면을 청한다. 그리는 사이 새 페이지가 열리거나 결제창이 닫혀도 오류 대신 바뀐 화면을 받고,
-
-    그다음에 누른 것도 보이는 단추에 닿는다.
-    """
+@pytest.fixture
+def held(monkeypatch):
+    """그림을 그리기 시작하면 답하는 주소(/held…)와, 켜야 답하는 주소(/slow). 나머지는 other(path) 가 정한다."""
     from playwright.async_api import CDPSession
 
     draws, send = threading.Event(), CDPSession.send
+    held = SimpleNamespace(draws=draws, slow=threading.Event(), other=lambda path: "")
 
     async def sent(cdp, method, params=None):
         if method == "Page.captureScreenshot":
             draws.set()
         return await send(cdp, method, params)
 
-    def page(presses):
-        return f"""{PHONE}<button style="top:100px" onclick="{presses}">다음</button>"""
+    def page(method, path, form):
+        def answer(handler):
+            (held.slow if path == "/slow" else draws).wait(20)
+            body = held.other(path).encode()
+            handler.send_response(200)
+            handler.send_header("Content-Type", "text/html; charset=utf-8")
+            handler.send_header("Content-Length", str(len(body)))
+            handler.end_headers()
+            handler.wfile.write(body)
 
-    def held(handler):
-        """그림을 그리기 시작하면 답한다."""
-        draws.wait(5)
-        body = page("location = '/held/' + Date.now()").encode()
-        handler.send_response(200)
-        handler.send_header("Content-Type", "text/html; charset=utf-8")
-        handler.send_header("Content-Length", str(len(body)))
-        handler.end_headers()
-        handler.wfile.write(body)
-
-    def page_for(method, path, sent):
-        if path.startswith("/held"):
-            return held
-        if path == "/sheet":
-            return page("fetch('/held').then(() => { opener.location = '/'; window.close() })")
-        return page("window.open('/sheet')" if moves == "closes" else "location = '/held/1'")
+        return answer if path.startswith(("/held", "/slow")) else held.other(path)
 
     monkeypatch.setattr(CDPSession, "send", sent)
-    monkeypatch.setattr(test_browser_session, "page_for", page_for)
+    monkeypatch.setattr(test_browser_session, "page_for", page)
+    yield held
+    draws.set()
+    held.slow.set()
+
+
+@pytest.mark.parametrize("moves", ["link", "closes"])
+async def test_the_screen_comes_while_the_page_moves_on(phone, shop, held, moves):  # noqa: F811
+    """앱은 누르자마자 화면을 청한다. 그리는 사이 새 페이지가 열리거나 결제창이 닫혀도 오류 대신 바뀐 화면을 받고,
+
+    그다음에 누른 것도 보이는 단추에 닿는다.
+    """
+    presses = {
+        "/": "window.open('/sheet')" if moves == "closes" else "location = '/held/1'",
+        "/sheet": "fetch('/held').then(() => { opener.location = '/'; window.close() })",
+    }
+    held.other = lambda path: f"""{PHONE}<button style="top:100px"
+onclick="{presses.get(path, "location = '/held/' + Date.now()")}">다음</button>"""
     await phone.call("browser_visit", url=shop[0])
     running, handover = await phone.ask()
     for _ in range(8):
         before, asked = phone.window.url, len(shop[1])
-        draws.clear()
+        held.draws.clear()
         await phone.tap(handover, 100)
         await settled(lambda asked=asked: asyncio.sleep(0, len(shop[1]) > asked))
         await phone.screen(handover)
         await settled(lambda before=before: asyncio.sleep(0, phone.window.url != before))
         await phone.window.wait_for_load_state()
         await phone.screen(handover)
+    await phone.handovers.finish(handover.id, "done")
+    await running
+
+
+@pytest.mark.parametrize("through", ["", "/held"])
+async def test_the_screen_comes_while_the_next_page_is_slow(phone, shop, monkeypatch, held, through):  # noqa: F811
+    """결제를 처리하느라 다음 페이지가 늦어도 지금 화면을 받는다. 그리는 사이 거쳐 가는 페이지가 열려도 그렇다."""
+    monkeypatch.setattr(browser_handover, "ACTION_SECONDS", 5)
+    held.other = lambda path: PHONE + (
+        "<script>location = '/slow'</script>" if path == "/held"
+        else f"""<button style="top:100px" onclick="location = '{through or '/slow'}'">결제</button>"""
+    )
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    await phone.screen(handover)
+    held.draws.clear()
+    await phone.tap(handover, 100)
+    await settled(lambda: asyncio.sleep(0, f"GET {through or '/slow'}" in shop[1]))
+    for _ in range(3):
+        await phone.screen(handover)
+    assert "GET /slow" in shop[1] and not phone.window.url.endswith("/slow")
+    held.slow.set()
+    await settled(lambda: asyncio.sleep(0, phone.window.url.endswith("/slow")))
     await phone.handovers.finish(handover.id, "done")
     await running
 

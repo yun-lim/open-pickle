@@ -414,19 +414,26 @@ class BrowserHandovers:
         if failed:
             raise HandoverError("지금은 화면을 다룰 수 없습니다. 잠시 뒤 다시 해 주세요")
 
-    async def _window(self, handover: _Handover) -> Any:
-        """지금 창을 폰 크기로 바꾸고 CDP 연결을 돌려준다. 폭이 고정된 페이지는 폰처럼 줄여서 다 보인다."""
+    async def _window(self, handover: _Handover, waits: bool = True) -> Any:
+        """지금 창을 폰 크기로 바꾸고 CDP 연결을 돌려준다. 폭이 고정된 페이지는 폰처럼 줄여서 다 보인다.
+
+        다음 페이지가 늦게 오는 동안에는 그 페이지가 열릴 때까지 답이 오지 않는다. 지금 화면을 그릴 때는 기다리지
+        않는다(waits). 보낸 차례대로 되므로 그다음에 그리는 것에는 이미 맞아 있다.
+        """
         page = handover.session.page
         cdp = handover.windows.get(page)
         if cdp is None:
             await page.set_viewport_size({"width": WIDTH, "height": HEIGHT})
             cdp = handover.windows[page] = await page.context.new_cdp_session(page)
+            enabling = asyncio.ensure_future(cdp.send("Page.enable"))
+            enabling.add_done_callback(lambda t: t.cancelled() or t.exception())
         # Chromium 은 그림을 그리는 동안 배율을 바꿔 둔다. 그리다 페이지가 넘어가면 되돌리지 않아, 그 뒤에 누른 것이
         # 보이는 곳이 아닌 다른 곳에 떨어진다. 그리거나 누르기 전마다 다시 맞춘다. 그대로면 아무것도 바뀌지 않는다.
-        await cdp.send(
-            "Emulation.setDeviceMetricsOverride",
-            {"width": WIDTH, "height": HEIGHT, "deviceScaleFactor": PIXEL_RATIO, "mobile": True},
-        )
+        size = {"width": WIDTH, "height": HEIGHT, "deviceScaleFactor": PIXEL_RATIO, "mobile": True}
+        sizing = asyncio.ensure_future(cdp.send("Emulation.setDeviceMetricsOverride", size))
+        sizing.add_done_callback(lambda t: t.cancelled() or t.exception())
+        if waits:
+            await sizing
         return cdp
 
     async def _unless_dialog(self, handover: _Handover, work: Awaitable[Any]) -> Any:
@@ -466,7 +473,6 @@ class BrowserHandovers:
             if "parentId" not in event["frame"]:
                 moved.set()
 
-        await cdp.send("Page.enable")
         cdp.on("Page.frameNavigated", on_opened)
         shot = asyncio.ensure_future(
             cdp.send("Page.captureScreenshot", {"format": "jpeg", "quality": JPEG_QUALITY})
@@ -488,7 +494,8 @@ class BrowserHandovers:
         while not handover.dialogs:
             page = handover.session.page
             try:
-                shot = await self._unless_dialog(handover, self._shoot(await self._window(handover)))
+                cdp = await self._window(handover, waits=False)
+                shot = await self._unless_dialog(handover, self._shoot(cdp))
             except PlaywrightError:
                 # 창이 닫혔으면 남은 창을 그린다. 남은 창이 없으면 기다려도 그릴 것이 없다.
                 gone = page.is_closed() and handover.session.page is page
