@@ -268,6 +268,7 @@ def test_a_picture_can_be_the_first_frame(studio):
     assert approval["summary"].startswith("약 $3.75 · ")
     assert approval["summary"].endswith(" · AWS 로 보낼 사진: 가게.jpg")
     decide(client, approval["id"], "approve")
+    wait_for_task(client, approval["task_id"], "completed")
     wait_for_video(fake)
     ((_, body),) = fake.orders.values()
     frame = body["modelInput"]["keyframes"]["frame0"]

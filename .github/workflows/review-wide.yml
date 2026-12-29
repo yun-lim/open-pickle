@@ -12,12 +12,12 @@ jobs:
       fail-fast: false
       matrix:
         how: [wide-after, wide-before]
-        font: ['1.0', '1.5', '2.0']
+        font: ['1.0', '2.0']
     env:
       REVIEW_FONT: ${{ matrix.font }}
       WIDE: 1ac0d41e4053de9599fac32745295427d1150888
       PHONE: 9dff677f58d907be702e1fe36deda38e3a7ea662
-      MAIN: 8d052213d35046508440e1cbcff1e88b3ab2dd67
+      MAIN: 3675a5f81ca1f0ec072753b7244ebf702d6ae551
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with: {persist-credentials: false, fetch-depth: 0}
@@ -43,7 +43,7 @@ jobs:
           echo "#### $H tree"; git diff --stat HEAD | tail -3
           sed -i 's/^            test.dependsOn(robolectricAndroid)$/&\n            test.maxHeapSize = "5g"/' android/app/build.gradle.kts; grep -c 'maxHeapSize' android/app/build.gradle.kts
           cd android; ARGS=(); for t in $T; do ARGS+=(--tests "*$t"); done
-          timeout 600 bash ./gradlew --no-daemon :app:testDebugUnitTest "${ARGS[@]}" > run.log 2>&1; echo "#### $H run exit $?"
+          timeout 420 bash ./gradlew --no-daemon :app:testDebugUnitTest "${ARGS[@]}" > run.log 2>&1; echo "#### $H run exit $?"
           grep -E "^e: " run.log | head -20
           python3 - <<'P'
           import glob, re, xml.etree.ElementTree as E

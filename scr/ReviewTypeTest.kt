@@ -15,7 +15,8 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.click
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
@@ -160,6 +161,16 @@ class ReviewTypeTest(private val device: String, private val font: Float, privat
         return "칸 " + seen(node)
     }
 
+    /** 사람이 밀어 칸의 위 끝을 본문의 가운데쯤에 둔다. */
+    private fun bring(field: SemanticsNodeInteraction) {
+        val body = compose.onAllNodes(hasScrollAction() and hasAnyDescendant(hasSetTextAction()), useUnmergedTree = true)
+        if (body.fetchSemanticsNodes().isEmpty()) return
+        val view = body[0].fetchSemanticsNode()
+        val by = field.fetchSemanticsNode().positionInRoot.y - view.positionInRoot.y - view.size.height * 0.3f
+        body[0].performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, by) }
+        compose.waitForIdle()
+    }
+
     @Test
     fun type() {
         open()
@@ -170,7 +181,7 @@ class ReviewTypeTest(private val device: String, private val font: Float, privat
         val said = StringBuilder()
         for (i in 0 until count) {
             keyboard(0)
-            fields[i].performScrollTo()
+            bring(fields[i])
             compose.waitForIdle()
             fields[i].performSemanticsAction(SemanticsActions.RequestFocus)
             compose.waitForIdle()
