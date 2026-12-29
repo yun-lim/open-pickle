@@ -18,6 +18,7 @@ from app.schemas import RiskLevel, VaultItemCreate
 from app.tools import browser_login
 from app.tools.browser_login import LoginError
 from app.tools.browser_photo import _patterns
+from app.tools.browser_worker import read_value
 from app.tools.registry import ToolError
 from app.vault import REDACTED
 
@@ -69,7 +70,7 @@ async def ask(desk, pay, **names):  # noqa: F811
 
 async def written(desk):  # noqa: F811
     page = desk.sessions._sessions["conv_test"].page
-    return await page.evaluate("[...document.querySelectorAll('input, select')].map(el => el.value)")
+    return await read_value(page, "() => [...document.querySelectorAll('input, select')].map(el => el.value)")
 
 
 @needs_chromium
@@ -124,8 +125,9 @@ ONE = '<input aria-label="카드번호"><input aria-label="유효기간" placeho
         (ONE, {"number": "카드번호", "expiry": "유효기간"}, [NUMBER, "08/39"]),
         (ONE.replace("MM/YY", "MM/YYYY"), {"number": "카드번호", "expiry": "유효기간"}, [NUMBER, "08/2039"]),
         (ONE.replace("placeholder", 'maxlength="4" title'), {"number": "카드번호", "expiry": "유효기간"}, [NUMBER, "0839"]),
+        (test_browser_session.OWN_MAP + ONE, {"number": "카드번호", "expiry": "유효기간"}, [NUMBER, "08/39"]),
     ],
-    ids=["split", "names", "one", "one_long", "one_short"],
+    ids=["split", "names", "one", "one_long", "one_short", "one where the page replaced Map"],
 )
 async def test_the_card_goes_into_fields_of_every_shape(desk, pay, asks, names, expected):  # noqa: F811
     pay.asks = asks
