@@ -26,9 +26,10 @@ from app.schemas import RiskLevel, VaultItemCreate
 from app.store import InMemoryStore
 from app.tools import browser_session, browser_worker
 from app.tools.addresses import KnownAddresses
+from app.tools.browser_files import made_files
 from app.tools.browser_session import BrowserSessions, browser_conversation_id, browser_user_text
 from app.tools.browser_worker import WebPageReader
-from app.tools.registry import ToolError, ToolUnsure, made_files, stop_wanted
+from app.tools.registry import ToolError, ToolUnsure, stop_wanted
 from app.vault import REDACTED, Vault
 
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
