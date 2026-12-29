@@ -177,6 +177,9 @@ def test_injected_values_are_redacted(client):
     inject(client, card["id"], field="number")
     inject(client, card["id"], field="exp_year")
     assert redact(page) == f"{REDACTED} | {REDACTED} | {REDACTED} | 2030"
+    # 네 자리만 보이거나 다른 번호의 가운데에 있으면 그대로 둔다.
+    for shown in ("끝자리 1111", "4111 **** **** 1111", "14111 1111 2 1111"):
+        assert redact(shown) == shown
 
 
 @needs_postgres
@@ -356,6 +359,14 @@ def test_uses_tell_where_each_item_was_typed(client, monkeypatch):
         assert value not in listed.text
     monkeypatch.setattr("app.vault.SAME_USE", timedelta(0))
     assert len(uses(client)) == 5, "사이를 두고 넣었으면 따로 쓴 것이다"
+
+
+def test_an_expiry_typed_into_one_box_is_shown_as_its_two_fields(client):
+    number = {"number": "4111222233334444", "exp_month": "07", "exp_year": "2031"}
+    card = add(client, kind="card", label="신한 카드", domains=["shop.example"], fields=number)
+    for field in ("number", "expiry"):
+        inject(client, card["id"], field, "https://pay.shop.example/")
+    assert uses(client) == [("신한 카드", "pay.shop.example", ["number", "exp_month", "exp_year"])]
 
 
 def test_uses_keep_a_deleted_item_and_stop_at_the_limit(client, monkeypatch):
