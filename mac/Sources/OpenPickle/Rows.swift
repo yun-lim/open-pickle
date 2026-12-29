@@ -185,7 +185,10 @@ private struct WorkingDots: NSViewRepresentable {
                 dot.removeAllAnimations()
                 guard moving else { continue }
                 let wave = CAKeyframeAnimation(keyPath: "position.y")
-                wave.values = (0...20).map { 8.5 - 5 * (1 - cos(2 * .pi * (Double($0) / 20 - Double(index) * 0.16))) / 2 }
+                wave.values = (0...20).map { step -> Double in
+                    let turn = Double(step) / 20 - Double(index) * 0.16
+                    return 6 + 2.5 * cos(2 * Double.pi * turn)
+                }
                 wave.duration = 1.3
                 wave.repeatCount = .infinity
                 dot.add(wave, forKey: "wave")
