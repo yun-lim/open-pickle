@@ -152,6 +152,28 @@ async def test_what_the_card_does_not_cover_asks_again(times, steps):
 
 
 @needs_chromium
+async def test_an_answer_to_a_question_asks_again(times, sites):  # noqa: F811
+    """'예약하시겠습니까?' 의 '예' 처럼 무엇을 끝내는지 밝히지 않는 이름이다."""
+    where, seen = sites
+    answers = (
+        "예", "네", "네, 맞아요", "확인하기", "확 인", "확인했습니다", "완료하기", "진행하기", "끝내기",
+        "Yes", "Complete", "Finalize", "Proceed", "만 14세 이상입니다",
+    )
+    only_looks = "예전 시간표", "네이버 지도", "진행 중", "확인된 차", "선택완료", "15세 이상 관람가"
+    seen.pages["/times"] = "".join(f"<button>{name}</button>" for name in ("출발지 선택", *only_looks, *answers))
+    await times.call("browser_visit", url=f"{where['shop']}/times")
+    assert await looks(times)
+    for name in only_looks:
+        assert await press(times, click(name)) is None, name
+    for name in answers:
+        assert await press(times, click("출발지 선택")) is None, name
+        card = await press(times, click(name))
+        assert card is not None and card.title != look_around.TITLE, name
+    # 나이를 밝히는 것은 동의처럼 그 뒤로도 모두 묻는다.
+    assert await asks_every_time(times)
+
+
+@needs_chromium
 async def test_a_hidden_name_that_pays_asks_every_time_after(times, shop):  # noqa: F811
     """읽어 주는 이름은 '다음' 이지만 버튼에는 결제라고 적혀 있다. 이름이 결제인 것을 승인하면 그 뒤로는 모두 묻는다."""
     assert await looks(times)

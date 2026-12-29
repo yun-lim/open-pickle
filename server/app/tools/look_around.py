@@ -25,13 +25,17 @@ EFFECTS = (
 ASKS_AGAIN = re.compile(
     r"내려 ?받|다운로드|받기|지우|예약|예매|가입|등록|접수|제출|보내|전송|발송|저장|작성|게시|댓글|추천|좋아요|투표|신고|구독|팔로우|상담|문의"
     r"|로그인|인증|입금|충전|후원|기부|응모|참여|참가|전화|통화|업로드|올리기|남기기|수락|승인|거절|철회|환불|참석|계속하기|시작하기"
-    r"|약관|개인 ?정보|필수|본인 ?확인|지원하기|요청|반품|교환|선물|납부|입찰|발급"
+    r"|약관|개인 ?정보|필수|세 ?이상입니다|본인 ?확인|지원하기|요청|반품|교환|선물|납부|입찰|발급"
     r"|(?<![a-z])(?:download|book(?:ing)?|reserv\w*|register|subscribe|submit|send|post|save|vote|like|follow|report|donate"
     r"|upload|join|apply|agree|accept|call|enroll?|reply|publish|withdraw|(?:sign|log)[ _-]?(?:up|in))(?![a-z])",
     re.IGNORECASE,
 )
 # 무엇을 끝내는지 밝히지 않는 이름. 앞 화면의 신청을 끝내는 것일 수 있다. '선택완료' 는 고르기다.
-SETTLES = re.compile(r"(?<![가-힣a-z])(?:확인|완료|ok|okay|yes|done|finish)(?![가-힣a-z])", re.IGNORECASE)
+SETTLES = re.compile(
+    r"(?<![가-힣a-z])(?:예|네|(?:확 ?인|완 ?료)(?:하기|합니다|했습니다)?|진행하기|끝내기"
+    r"|ok|okay|yes|done|finish|finali[sz]e|complete|proceed)(?![가-힣a-z])",
+    re.IGNORECASE,
+)
 # 예약이나 가입을 하는 화면과 그것을 받는 곳의 주소. reservation, leaveProc, joinForm 처럼 뒤에 더 붙기도 한다.
 PROMISES = re.compile(
     r"예약|신청|가입|탈퇴|접수|주문"
