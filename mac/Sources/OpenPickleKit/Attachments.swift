@@ -60,8 +60,9 @@ public func uploadAttachment(_ file: URL, to api: RuntimeAPI, tell: @Sendable (S
     let known = try? file.resourceValues(forKeys: [.contentTypeKey, .isDirectoryKey, .fileSizeKey])
     if known?.isDirectory == true { throw AttachmentProblem("폴더는 보낼 수 없습니다") }
     let type = known?.contentType ?? .data
-    let name = file.lastPathComponent
-    if type.conforms(to: .movie) { return try await uploadVideo(file, to: api, tell: tell) }
+    // Finder 는 한글 이름을 자모로 풀어 둔다. 그대로 보내면 폰과 서버에서 다른 이름이 된다.
+    let name = file.lastPathComponent.precomposedStringWithCanonicalMapping
+    if type.conforms(to: .movie) { return try await uploadVideo(file, name: name, to: api, tell: tell) }
     if type.conforms(to: .image), !type.conforms(to: .svg) {
         guard let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { throw AttachmentProblem("사진을 읽지 못했습니다") }
         return try await uploadPicture(source, name: name, to: api)
@@ -82,7 +83,7 @@ private func uploadPicture(_ source: CGImageSource, name: String, to api: Runtim
     return try await sending { try await api.upload(name: (name as NSString).deletingPathExtension + ".jpg", mime: "image/jpeg", data: data) }
 }
 
-private func uploadVideo(_ file: URL, to api: RuntimeAPI, tell: @Sendable (String) -> Void) async throws -> FileInfo {
+private func uploadVideo(_ file: URL, name: String, to api: RuntimeAPI, tell: @Sendable (String) -> Void) async throws -> FileInfo {
     let video = AVURLAsset(url: file)
     guard let length = try? await video.load(.duration), length.isNumeric else { throw AttachmentProblem("영상을 읽지 못했습니다") }
     let duration = Int(length.seconds * 1_000)
@@ -100,7 +101,7 @@ private func uploadVideo(_ file: URL, to api: RuntimeAPI, tell: @Sendable (Strin
     }
     if scenes.isEmpty { throw AttachmentProblem("영상을 읽지 못했습니다") }
     tell("올리는 중")
-    return try await sending { try await api.uploadScenes(name: file.lastPathComponent, duration: duration, scenes: scenes) }
+    return try await sending { try await api.uploadScenes(name: name, duration: duration, scenes: scenes) }
 }
 
 private func sending(_ send: () async throws -> FileInfo) async throws -> FileInfo {

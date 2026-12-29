@@ -114,7 +114,7 @@ final class ComposerTextView: NSTextView {
     override func paste(_ sender: Any?) { if !attach(from: .general) { pasteAsPlainText(sender) } }
 
     /// 파일이나 그림이면 붙이고 true.
-    private func attach(from board: NSPasteboard) -> Bool {
+    func attach(from board: NSPasteboard) -> Bool {
         if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
             onFiles(urls)
             return true

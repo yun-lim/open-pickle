@@ -196,7 +196,7 @@ final class DraftBox {
     var ready: Bool { files.allSatisfy { $0.uploaded != nil } }
     var uploaded: [FileInfo] { files.compactMap(\.uploaded) }
 
-    func add(_ urls: [URL]) { add(urls.map { DraftFile(source: .file($0), name: $0.lastPathComponent) }) }
+    func add(_ urls: [URL]) { add(urls.map { DraftFile(source: .file($0), name: $0.lastPathComponent.precomposedStringWithCanonicalMapping) }) }
     func add(picture: Data) { add([DraftFile(source: .picture(picture), name: "붙여 넣은 그림")]) }
 
     private func add(_ added: [DraftFile]) {

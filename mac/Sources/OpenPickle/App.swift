@@ -23,6 +23,8 @@ struct OpenPickleApp: App {
                     Divider()
                     Button("지난 글 찾기…") { desk.find() }.keyboardShortcut("f").disabled(desk.app.chat == nil)
                 }
+                CommandGroup(replacing: .sidebar) {}
+                CommandGroup(replacing: .help) {}
                 CommandGroup(after: .toolbar) {
                     Button("글자 크게") { desk.app.textScale = min(desk.app.textScale + 0.1, 2) }.keyboardShortcut("+")
                     Button("글자 작게") { desk.app.textScale = max(desk.app.textScale - 0.1, 0.8) }.keyboardShortcut("-")

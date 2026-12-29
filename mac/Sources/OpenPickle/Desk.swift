@@ -20,7 +20,8 @@ final class Desk: NSObject, NSApplicationDelegate, NSWindowDelegate {
         hotKey.onPress = { [weak self] in self?.quick.toggle() }
         hotKey.set(app.shortcut)
         app.start()
-        if !openedAtLogin { showChat() }
+        // 로그인할 때 저절로 켜졌거나 숨긴 채로 켰으면 창을 띄우지 않는다.
+        if !openedAtLogin, !NSApp.isHidden { showChat() }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -50,7 +51,6 @@ final class Desk: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private var watching: Bool { NSApp.isActive && window.isKeyWindow || quick.watching }
 
-    /// 로그인할 때 저절로 켜졌으면 창을 띄우지 않는다.
     private var openedAtLogin: Bool {
         NSAppleEventManager.shared().currentAppleEvent?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
     }

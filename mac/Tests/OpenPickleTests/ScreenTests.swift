@@ -240,3 +240,70 @@ private func waiting(_ server: FakeServer, _ approvals: [String]) async -> ChatM
     await stage.settle()
     #expect(!stage.pane.awayFromEnd && stage.list.follow)
 }
+
+// MARK: 파일
+
+private func png(_ width: Int, _ height: Int) throws -> Data {
+    let bitmap = try #require(NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+    ))
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+    NSGradient(starting: .systemTeal, ending: .systemOrange)?.draw(in: NSRect(x: 0, y: 0, width: width, height: height), angle: 30)
+    NSGraphicsContext.restoreGraphicsState()
+    return try #require(bitmap.representation(using: .png, properties: [:]))
+}
+
+@MainActor
+@Test func pastedPicturesAndFilesGoWithTheMessage() async throws {
+    let server = FakeServer()
+    server.on("POST /files") { _ in
+        try await Task.sleep(for: .milliseconds(300))
+        return (200, #"{"id":"file_1","name":"붙여 넣은 그림.jpg","mime":"image/jpeg","size":3,"kind":"image","width":20,"height":10}"#)
+    }
+    server.on("POST /chat/messages") { _ in (202, #"{"message_id":"m9","conversation_id":"conv_main","task_id":"t9","status":"queued","created_at":"2026-12-29T05:01:00Z"}"#) }
+    let stage = Stage(chat: await opened(server, []))
+    await stage.settle()
+    let board = NSPasteboard(name: .init("op-mac-test-\(UUID().uuidString)"))
+    defer { board.releaseGlobally() }
+
+    // 웹에서 복사하면 글과 그림이 함께 온다. 글을 붙이게 둔다.
+    board.declareTypes([.string, .png], owner: nil)
+    board.setString("글", forType: .string)
+    board.setData(try png(20, 10), forType: .png)
+    #expect(!stage.composer.attach(from: board))
+
+    board.declareTypes([.png], owner: nil)
+    board.setData(try png(20, 10), forType: .png)
+    #expect(stage.composer.attach(from: board))
+    await stage.settle(0.1)
+    stage.composer.insertText("이게 뭐야?", replacementRange: NSRange(location: NSNotFound, length: 0))
+    stage.composer.submit()
+    #expect(stage.composer.string == "이게 뭐야?", "다 올릴 때까지 보내지 않고 쓰던 글도 그대로다")
+    stage.picture("draft-file")
+    await stage.settle(0.5)
+    stage.composer.submit()
+    await stage.settle(0.3)
+    let sent = server.requests("POST /chat/messages")
+    #expect(sent.map { $0.body["file_ids"] } == [.array([.string("file_1")])])
+    #expect(sent.map { $0.body["text"] } == [.string("이게 뭐야?")])
+    #expect(stage.composer.string.isEmpty)
+}
+
+@MainActor
+@Test func filesInAnswersAreShownWithoutMovingTheList() async throws {
+    let server = FakeServer()
+    server.on("GET /files/f1", try png(1_200, 800))
+    let files = #"[{"id":"f1","name":"차트.png","mime":"image/png","size":120000,"kind":"image","width":1200,"height":800},{"id":"f2","name":"이번 달 정리.pdf","mime":"application/pdf","size":2621440,"kind":"pdf"}]"#
+    let answer = #"{"id":"m2","conversation_id":"conv_main","role":"assistant","text":"그려 봤습니다.","created_at":"2026-12-29T00:02:00Z","attachments":\#(files)}"#
+    let chat = await opened(server, [message("m1", "user", "이번 달 지출 그려 줘", at: 1), answer])
+    let stage = Stage(chat: chat)
+    let row = try #require(stage.list.rows.lastIndex { $0.key.hasSuffix("/files") })
+    stage.window.contentView?.layoutSubtreeIfNeeded()
+    let before = stage.list.table.rect(ofRow: row)
+    await stage.settle(0.6)
+    stage.picture("files")
+    #expect(server.requests("GET /files/f1").count == 1)
+    #expect(stage.list.table.rect(ofRow: row) == before)
+}

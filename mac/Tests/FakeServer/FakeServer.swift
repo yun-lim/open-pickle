@@ -8,6 +8,7 @@ public final class FakeServer: @unchecked Sendable {
         public let path: String
         public let query: [String: String]
         public let body: [String: JSONValue]
+        public let data: Data
         public let headers: [String: String]
     }
 
@@ -19,6 +20,7 @@ public final class FakeServer: @unchecked Sendable {
     public let host = "\(UUID().uuidString.lowercased()).test"
     private let lock = NSLock()
     private var answers: [String: Answer] = [:]
+    private var contents: [String: Data] = [:]
     private var received: [Request] = []
 
     public init() {
@@ -35,15 +37,20 @@ public final class FakeServer: @unchecked Sendable {
     /// `route` 는 "GET /tasks/t1" 처럼 적는다.
     public func on(_ route: String, _ answer: @escaping Answer) { lock.withLock { answers[route] = answer } }
     public func on(_ route: String, _ json: String) { on(route) { _ in (200, json) } }
+    /// 파일의 내용.
+    public func on(_ route: String, _ content: Data) { lock.withLock { contents[route] = content } }
 
     fileprivate static func at(_ host: String) -> FakeServer? { lock.withLock { servers[host] } }
 
-    fileprivate func take(_ request: Request) async throws -> (status: Int, json: String) {
-        let answer = lock.withLock {
+    fileprivate func take(_ request: Request) async throws -> (status: Int, body: Data) {
+        let route = "\(request.method) \(request.path)"
+        let (answer, content) = lock.withLock {
             received.append(request)
-            return answers["\(request.method) \(request.path)"]
+            return (answers[route], contents[route])
         }
-        return try await answer?(request) ?? (404, #"{"error":{"code":"not_found","message":"없습니다"}}"#)
+        if let content { return (200, content) }
+        let (status, json) = try await answer?(request) ?? (404, #"{"error":{"code":"not_found","message":"없습니다"}}"#)
+        return (status, Data(json.utf8))
     }
 
     private final class Route: URLProtocol, @unchecked Sendable {
@@ -56,9 +63,10 @@ public final class FakeServer: @unchecked Sendable {
             let url = request.url!
             let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
             let query = Dictionary((parts?.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { first, _ in first })
+            let data = read()
             let got = Request(
                 method: request.httpMethod ?? "GET", path: url.path.replacingOccurrences(of: "/api/v1", with: ""), query: query,
-                body: (try? JSONDecoder().decode([String: JSONValue].self, from: read())) ?? [:], headers: request.allHTTPHeaderFields ?? [:]
+                body: (try? JSONDecoder().decode([String: JSONValue].self, from: data)) ?? [:], data: data, headers: request.allHTTPHeaderFields ?? [:]
             )
             let answering: @Sendable () async -> Void = { await self.answer(got, url) }
             work = Task(operation: answering)
@@ -67,10 +75,10 @@ public final class FakeServer: @unchecked Sendable {
         @Sendable private func answer(_ got: Request, _ url: URL) async {
             do {
                 guard let server = FakeServer.at(url.host() ?? "") else { throw URLError(.cannotConnectToHost) }
-                let (status, json) = try await server.take(got)
+                let (status, body) = try await server.take(got)
                 if Task.isCancelled { return }
                 client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
-                client?.urlProtocol(self, didLoad: Data(json.utf8))
+                client?.urlProtocol(self, didLoad: body)
                 client?.urlProtocolDidFinishLoading(self)
             } catch {
                 client?.urlProtocol(self, didFailWithError: error)
