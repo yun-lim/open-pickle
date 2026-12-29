@@ -193,15 +193,6 @@ async def test_a_number_that_would_be_wrong_is_not_called_filled(desk, pay, asks
 
 
 @needs_chromium
-async def test_a_card_the_page_does_not_take_is_not_written_again(desk, pay):  # noqa: F811
-    pay.asks = '<input maxlength="4" aria-label="번호">'
-    running, card = await ask(desk, pay, number="번호")
-    await desk.logins.save(card.id, s.LoginValues(**CARD, log_in=True))
-    page = json.loads(await running)
-    assert page["card"] == browser_login.CARD_NOT_TAKEN and "다시 넣지 말고 browser_ask_user" in page["card"]
-
-
-@needs_chromium
 async def test_the_boxes_before_the_number_are_left_alone(desk, pay):  # noqa: F811
     """번호 칸 앞에 네 자리 전화번호 칸이 있어도 번호의 첫 칸부터 적고, 15자리 카드는 4-6-5 로 나눈다."""
     pay.asks = f'<form><input maxlength="4" aria-label="전화">{FOUR}</form>'

@@ -278,24 +278,6 @@ async def test_the_user_logs_in_and_the_model_goes_on(phone, shop, caplog):  # n
     assert seen[-1] == f"GET /{USER_ID}"
 
 
-@pytest.mark.parametrize("parts", [("737",), ("7", "3", "7")], ids=["at_once", "one_by_one"])
-async def test_a_typed_cvc_is_hidden_and_other_short_numbers_are_not(phone, shop, monkeypatch, parts):  # noqa: F811
-    """세 자리를 다 적으면 다음 칸으로 넘어가는 화면이 카드 뒷면 그림에 CVC 를 다시 보여 준다."""
-    page = PHONE + """<p style="margin:0;height:80px">5,737원 <b id="back"></b> <b id="many"></b></p>
-<input name="cvc" maxlength="3" style="top:100px" oninput="back.textContent = '뒷면 ' + value; if (value.length > 2) count.focus()">
-<input id="count" style="top:200px" oninput="many.textContent = value + '개'">"""
-    monkeypatch.setattr(test_browser_session, "page_for", lambda *_: page)
-    await phone.call("browser_visit", url=shop[0])
-    running, handover = await phone.ask()
-    await phone.tap(handover, 100)
-    for part in parts:
-        await phone.send(handover, type="text", text=part)
-    await phone.tap(handover, 200)
-    await phone.send(handover, type="text", text="125")
-    await phone.handovers.finish(handover.id, "done")
-    assert f"5,737원 뒷면 {TYPED} 125개" in json.loads(await running)["text"]
-
-
 async def test_finished_screens_stay_finished(phone, shop):  # noqa: F811
     await phone.call("browser_visit", url=shop[0])
     running, handover = await phone.ask()

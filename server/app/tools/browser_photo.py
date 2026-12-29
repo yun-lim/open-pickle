@@ -30,7 +30,7 @@ from ..files import ONLY_FOR_USER_MARK, FileRecord, clean_name
 from ..media import title_in
 from ..router import ToolSpec
 from ..store import Store, new_id
-from ..vault import MIN_REDACTED_LENGTH, Vault
+from ..vault import Vault
 from .browser_session import (
     DESCRIBE_JS,
     SAFE_METHODS,
@@ -323,8 +323,7 @@ def _pattern(value: str) -> re.Pattern[str]:
 
 def _patterns(session: Session) -> list[re.Pattern[str]]:
     """사용자가 넘겨받아 적은 글과 이 세션에서 넣은 볼트 값."""
-    long = [text for text in session.typed if len(text) >= MIN_REDACTED_LENGTH]
-    patterns = [*session.typed.values(), *map(_pattern, long)]
+    patterns = [*session.typed.values(), *map(_pattern, session.typed)]
     for name, value in session.vault_values:
         if name not in ("exp_month", "exp_year") and value.strip():
             patterns.append(_pattern(value))
