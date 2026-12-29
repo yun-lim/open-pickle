@@ -12,7 +12,7 @@ from app.answer_check import NOT_RUN
 from app.resume import STOP_ASKED
 from app.schemas import RiskLevel
 from app.store import MAIN_CONVERSATION_ID
-from app.tools.registry import ToolError, ToolUnsure, stop_wanted
+from app.tools.registry import ToolError, ToolUnsure, stop_saved, stop_wanted
 from app.turns import ADD_TO_ANSWER, says_stop
 
 from .conftest import TOKEN
@@ -419,12 +419,8 @@ def test_nothing_new_is_started_while_stopping(talk, monkeypatch):  # noqa: F811
     assert (added, last_said(client)) == ([], SENT)
 
 
-@pytest.mark.parametrize("saved", [True, False])
-def test_nothing_new_is_started_while_the_stop_is_being_saved(talk, monkeypatch, saved):  # noqa: F811
-    """멈추라고 한 것이 저장되기 전에 하던 일이 끝나도 다음 일은 하지 않는다. 저장하지 못했으면 이어서 한다."""
-    client, _, _ = talk([calling("slow", "add"), text_reply("끝")], [text_reply("끝")])
-    added = counting(client, "add", changes=True)
-    first, release = running(client)
+def saving_slowly(client, monkeypatch, saved):
+    """멈추라고 한 것의 저장을 붙든다. 저장하기 시작한 횟수와, 놓아주면 저장하거나 실패하게 하는 것을 돌려준다."""
     store, saving, gate = client.app.state.runtime.store, [], client.portal.call(asyncio.Event)
     add_audit = store.add_audit
 
@@ -438,6 +434,16 @@ def test_nothing_new_is_started_while_the_stop_is_being_saved(talk, monkeypatch,
 
     monkeypatch.setattr(store, "add_audit", slowly)
     monkeypatch.setattr(main, "STOP_WAIT_SECONDS", 0.05)
+    return saving, gate
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_nothing_new_is_started_while_the_stop_is_being_saved(talk, monkeypatch, saved):  # noqa: F811
+    """멈추라고 한 것이 저장되기 전에 하던 일이 끝나도 다음 일은 하지 않는다. 저장하지 못했으면 이어서 한다."""
+    client, _, _ = talk([calling("slow", "add"), text_reply("끝")], [text_reply("끝")])
+    added = counting(client, "add", changes=True)
+    first, release = running(client)
+    saving, gate = saving_slowly(client, monkeypatch, saved)
     stop(client, first["task_id"])
     until(lambda: saving)
     release()
@@ -446,6 +452,38 @@ def test_nothing_new_is_started_while_the_stop_is_being_saved(talk, monkeypatch,
     client.portal.call(_release, gate)
     wait_for_task(client, first["task_id"], "canceled" if saved else "completed")
     assert len(added) == (0 if saved else 1)
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_an_approved_press_waits_while_the_stop_is_being_saved(talk, monkeypatch, saved):  # noqa: F811
+    """승인받은 일이 결제 버튼을 누르기 바로 전일 때 멈추라고 했다. 저장되면 누르지 않고 멈추고, 저장하지 못했으면 누른다."""
+    client, _, _ = talk([tool_reply("press"), text_reply("끝")], [text_reply("끝")])
+    began, pressed, ready = [], [], client.portal.call(asyncio.Event)
+
+    async def press(arguments):
+        began.append(arguments)
+        await ready.wait()
+        await stop_saved.get()()
+        if stop_wanted.get()():
+            raise ToolError("누르지 않았습니다")
+        pressed.append(arguments)
+        return "눌렀습니다"
+
+    add_tool(client, "press", press, RiskLevel.HIGH)
+    first = say(client, "주문해 줘")
+    decide(client, wait_for_task(client, first["task_id"], "waiting_approval")["approval_id"], "approve")
+    until(lambda: began)
+    saving, gate = saving_slowly(client, monkeypatch, saved)
+    stop(client, first["task_id"])
+    until(lambda: saving)
+    client.portal.call(_release, ready)
+    time.sleep(0.3)
+    assert pressed == []
+    client.portal.call(_release, gate)
+    wait_for_task(client, first["task_id"], "canceled" if saved else "completed")
+    assert len(pressed) == (0 if saved else 1)
+    if saved:
+        assert last_said(client) == "멈췄습니다. 하지 못한 일: press."
 
 
 def test_an_approved_action_that_did_not_begin_before_the_stop_is_not_done(talk, monkeypatch):  # noqa: F811

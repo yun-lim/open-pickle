@@ -53,6 +53,7 @@ from .registry import (
     ToolUnsure,
     approved_card,
     made_files,
+    stop_saved,
     stop_wanted,
 )
 
@@ -1765,6 +1766,8 @@ class BrowserSessions:
                         f"{number}번째 단계('{step.name}')를 하지 못해 멈췄습니다{_why_not(exc)}. "
                         "버튼은 누르지 않았습니다"
                     ) from None
+            if (saved := stop_saved.get()) is not None:
+                await saved()
             if stop_wanted.get()():
                 raise ToolError(STOPPED_BEFORE)
             if is_link:

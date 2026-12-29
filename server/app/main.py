@@ -285,6 +285,7 @@ from .tools.registry import (
     ToolRegistry,
     build_default_registry,
     card_shown_at,
+    stop_saved,
     stop_wanted,
 )
 from .tools.rules import Rules, RulesFull, build_rule_tools, dropped_block, rule_block
@@ -1083,11 +1084,15 @@ async def _run_chat(
         work = job or turn
         return work is not None and work.stopping
 
-    async def leave_if_stopping() -> None:
-        """멈추는 중이면 다음 일을 시작하지 않고 끝낸다. 쓴 글과 한 일은 멈추는 쪽이 남긴다."""
+    async def wait_for_stop() -> None:
+        """멈추라고 한 것을 저장하는 중이면 끝나기를 기다린다."""
         if turn is not None:
             async with turn.being_stopped:
                 pass
+
+    async def leave_if_stopping() -> None:
+        """멈추는 중이면 다음 일을 시작하지 않고 끝낸다. 쓴 글과 한 일은 멈추는 쪽이 남긴다."""
+        await wait_for_stop()
         if stopping():
             raise asyncio.CancelledError
 
@@ -1169,6 +1174,7 @@ async def _run_chat(
         async with busy:
             await leave_if_stopping()
             stop_wanted.set(stopping)
+            stop_saved.set(wait_for_stop)
             return await _execute_approved(rt, approval_id, tool, timeout)
 
     async def has_news(tool: Tool) -> bool:
