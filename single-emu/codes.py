@@ -17,9 +17,13 @@ def write(key=KEY, name="tester", word=SECRET):
     for i, text in enumerate((name, word, key)):
         if text: fill(i, text)
 def drag_up(): swipe(.6, .35, 500, 1.2)
+def windows():
+    """떠 있는 창을 모두 읽는다. 붙여넣기 메뉴는 앱의 창과 다른 창이라 보통의 dump 에는 없다."""
+    sh("rm", "-f", "/sdcard/w.xml"); print("windows:", sh("uiautomator", "dump", "--windows", "/sdcard/w.xml")[-120:], flush=True)
+    x = adb("exec-out", "cat", "/sdcard/w.xml"); return list(lib.E.fromstring(x).iter("node")) if x.startswith(b"<?xml") else []
 def hold(i):
-    """i 번째 칸을 길게 누르고, 모든 창의 글을 준다. 붙여넣기 메뉴는 앱의 창이 아니다."""
-    x, y = center(edits()[i]); sh("input", "swipe", str(x), str(y), str(x), str(y), "900"); time.sleep(1.5); return seen(nodes(True))
+    """i 번째 칸을 길게 누르고, 떠 있는 모든 창의 글을 준다."""
+    hide_ime(); x, y = center(edits()[i]); sh("input", "swipe", str(x), str(y), str(x), str(y), "900"); time.sleep(2); found = windows(); return found, seen(found)
 def copy_key():
     tap(f"^{INPUT}$"); time.sleep(.8); type_in(KEY); sh("input", "keycombination", "113", "29"); time.sleep(.5); sh("input", "keycombination", "113", "31"); time.sleep(1); sh("input", "keyevent", "67"); time.sleep(.5); hide_ime()
 
@@ -33,12 +37,12 @@ def codes():
     # 저장해 둔 것으로 다시 로그인
     did(True); ask("/app", "다시"); end = time.time() + 40
     while time.time() < end and not waiting(): time.sleep(.5)
-    ok = find("^승인$", 20) is not None; time.sleep(1); s = seen(); shot("o03-approval"); log("승인 카드: 인증 앱 코드도 넣는다고 적혀 있다", ok and has(s, "인증 앱 코드도 넣음"), s); count = len(approvals())
+    ids = {a["id"] for a in waiting()}; ok = find("^승인$", 20) is not None; time.sleep(1); s = seen(); shot("o03-approval"); log("승인 카드: 인증 앱 코드도 넣는다고 적혀 있다", ok and has(s, "인증 앱 코드도 넣음"), s)
     tap("^승인$"); time.sleep(1.5)
     if (n := find("^승인$", 3)) is not None and waiting(): click(n)
     ok = find("^로그인했습니다\\.", 60) is not None if len(server_texts(20)) else False; end = time.time() + 40
-    while time.time() < end and "CODE 맞음" not in did(): time.sleep(.5)
-    time.sleep(4); got = did(); s = seen(); shot("o04-again"); log("다시 로그인: 승인 한 번으로 코드까지 들어간다", ok and got.count("CODE 맞음") == 1 and len(approvals()) == count and waiting() == [], (got, [a["status"] for a in approvals()], s[-6:]))
+    while time.time() < end and "CODE 맞음" not in did(): ids |= {a["id"] for a in waiting()}; time.sleep(.3)
+    time.sleep(4); ids |= {a["id"] for a in waiting()}; got = did(); s = seen(); shot("o04-again"); log("다시 로그인: 승인 한 번으로 코드까지 들어간다", ok and got.count("CODE 맞음") == 1 and len(ids) == 1 and waiting() == [], (got, len(ids), s[-6:]))
     # 문자로 보낸 번호
     did(True); ask("/sms", "다시"); end = time.time() + 40
     while time.time() < end and not waiting(): time.sleep(.5)
@@ -53,10 +57,10 @@ def codes():
     tap("^닫기$"); time.sleep(2); tap("^shop\\.example 고치기$"); time.sleep(2); s = seen(); log("고치기: 키가 없는 항목에는 지우는 버튼이 없다", "저장해 둔 설정 키 지우기" not in s, s); fill(2, "123456"); tap("^볼트에 저장$"); ok = find("인증 앱 설정 키로 읽을 수 없어", 20) is not None; log("고치기: 앱에 나온 숫자를 적으면 까닭을 알리고 저장하지 않는다", ok and [sorted(i["fields"]) for i in items()] == [["password", "username"]], seen())
     # 붙여넣기
     restart(); find("^실시간 연결됨$", 30); clean(); restart(); find("^실시간 연결됨$", 30); time.sleep(3); copy_key(); ask("/app"); find(NEED, 40); open_sheet()
-    paste = lambda s: has(s, "Paste") or has(s, "붙여넣기"); a, b, c = hold(0), hold(1), hold(2); log("붙여넣기: 키 칸에만 메뉴가 뜬다", not paste(a) and not paste(b) and paste(c), dict(id=a[-6:], pw=b[-6:], key=c[-6:]))
-    n = find("^(Paste|붙여넣기)$", 5, True)
+    paste = lambda s: has(s, "Paste") or has(s, "붙여넣기"); (_, a), (_, b) = hold(0), hold(1); found, c = hold(2); clip = sh("dumpsys", "clipboard"); print("clipboard:", KEY in clip, len(clip), flush=True); log("붙여넣기: 키 칸에만 메뉴가 뜬다", not paste(a) and not paste(b) and paste(c), dict(id=a[-6:], pw=b[-6:], key=c[-6:]))
+    n = next((n for n in found if re.search("^(Paste|붙여넣기)$", n.get("text") or n.get("content-desc") or "")), None)
     if n is not None: click(n)
-    time.sleep(1.5); s = seen(nodes(True)); log("붙여넣기: 키가 가려진 채 들어가고 복사는 없다", has(s, "•" * 32) and not has(s, KEY) and not (has(c, "Copy") or has(c, "복사") and not has(c, "복사/캡처")), (s, c[-6:]))
+    time.sleep(1.5); s = seen(nodes(True)); log("붙여넣기: 키가 가려진 채 들어가고 복사는 없다", has(s, "•" * 32) and not has(s, KEY) and not (any(x in ("Copy", "Cut", "복사", "잘라내기") for x in c)), (s, c[-6:]))
     tap("^닫기$"); time.sleep(1); clean()
     log("키와 코드가 대화, 볼트 목록, 서버 기록에 없다", KEY not in everything() and "환영합니다 " not in json.dumps(server_texts(50), ensure_ascii=False) and KEY not in open("server.log", errors="ignore").read(), server_texts(12))
 
