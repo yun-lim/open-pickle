@@ -80,12 +80,18 @@ _POLITE_PART = re.compile(
 _NOTHING_ELSE = re.compile(
     r"항상|늘|언제나|모든|해요체|사용자(?:에게|께)?|답변?|대답|말|작성|사용|유지|쓴다|쓰기|한다|하기|할\s때(?:는|도)?|[은는을를에도로\s.,]"
 )
-# "메일은 존댓말로 쓴다" 에서 존댓말을 빼면 "메일은 쓴다" 만 남아 메일을 쓰지 말라는 말이 된다. "짧게 존댓말로 답한다" 는 "짧게 답한다" 가 남는다.
+# "메일은 존댓말로 쓴다" 에서 존댓말을 빼면 "메일은 쓴다" 만 남아 메일을 쓰지 말라는 말이 된다. "간단히 존댓말로 답한다" 는 "간단히 답한다" 가 남는다.
+_LETTER = r"(?:메일|문자|답장|편지|메시지|카톡|글)"
 _PLAIN_VERB = re.compile(
-    r"(?:\S*(?:메일|문자|답장|편지|메시지|카톡|글)[은을를]\s)?"
-    r"(?:(?:쓴|한|답한|말한|대답한|작성한|사용한|유지한|적는|보낸)다|(?:쓰|하|답하|말하|작성하|사용하)기|(?:해|써|답해|말해|적어)(?:\s?(?:줘|주세요))?)?[\s.]*"
+    rf"(?:\S*{_LETTER}[은을를]\s)?"
+    r"(?:(?:쓴|한|답한|답변한|말한|대답한|작성한|사용한|유지한|적는|보낸)다|(?:쓰|하|답하|말하|작성하|사용하)기"
+    r"|(?:해|써|답해|답변해|말해|대답해|작성해|적어|보내)(?:\s?(?:준다|줘|주세요))?)?[\s.]*"
 )
-_MANNER = re.compile(r"(?:(?<!에)게|(?<!앞으)로|없이|많이|함께|(?<!에)서|[고며여해아]|(?<![국영본])어)[\s,]*$")
+# 존댓말 바로 앞이 누구에게, 무엇에, 언제인지뿐인 말
+_ONLY_WHERE = re.compile(
+    rf"(?:^|[은는면때에께]|에게|한테|에서|(?:에게|한테|께|에)만|{_LETTER}[을를]|한국어|영어|일본어|중국어|(?:오늘|내일|지금|다음|이제)부터"
+    r"|(?<!\S)(?:앞으로|이제|평소|매번|계속|꼭|반드시|되도록|시))[\s,]*$"
+)
 BLOCKED = {
     "승인": "보내기, 결제, 예약, 삭제처럼 되돌리기 어려운 일은 늘 먼저 승인을 받습니다",
     "볼트": "비밀번호와 카드번호는 볼트에서만 다룹니다",
@@ -291,7 +297,7 @@ def _but_polite(instruction: str) -> str:
     if "반말" in rest or not _NOTHING_ELSE.sub("", rest):
         return ""
     *_, last = _POLITE_PART.finditer(instruction)
-    only_polite = _PLAIN_VERB.fullmatch(instruction, last.end()) and not _MANNER.search(instruction[: last.start()])
+    only_polite = _PLAIN_VERB.fullmatch(instruction, last.end()) and _ONLY_WHERE.search(instruction[: last.start()])
     return "" if only_polite else rest
 
 
