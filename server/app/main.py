@@ -1360,7 +1360,11 @@ async def _run_chat(
         ended = [r for r in await rt.store.ended_rules() if history.since and r.updated_at >= history.since]
         saved_rules = await rt.store.list_rules()
         if dropped := rt.vault.redact(dropped_block(saved_rules, ended)):
-            history.messages.append({"role": "system", "content": dropped})
+            # 그만둔 뒤에 한 말보다 앞에 둔다. 맨 끝에 두면 그 뒤에 부탁한 "이 얘기 하는 동안만 반말로" 까지 그만두라는 말이 된다.
+            over_at = max(rule.updated_at for rule in ended)
+            later = [id(entry) for at, entry in history.asked if at > over_at]
+            place = next((n for n, m in enumerate(history.messages) if id(m) in later), len(history.messages))
+            history.messages.insert(place, {"role": "system", "content": dropped})
         history.messages.append({"role": "user", "content": with_images(content, new_images(files))})
         if job is None:
             # 맡긴 일의 지시는 모델이 쓴 글이라 사용자가 한 말로 치지 않는다.
@@ -1822,6 +1826,8 @@ class History:
     overheard: bool = False
     # 여기 담은 가장 오래된 메시지의 때
     since: datetime | None = None
+    # 사용자가 말한 때와 그 말을 담은 messages 의 항목
+    asked: list[tuple[datetime, dict[str, Any]]] = field(default_factory=list)
     # 바로 앞의 비서 답에 붙은, 만든 그림의 id
     last_pictures: list[str] = field(default_factory=list)
 
@@ -1936,6 +1942,7 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
             else:
                 await close_unanswered()
                 history.append({"role": "user", "content": ended_block() + content})
+                result.asked.append((message.created_at, history[-1]))
             unanswered.append(message)
             if message.attachments:
                 result.read_untrusted = True
