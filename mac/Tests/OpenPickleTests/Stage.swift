@@ -89,6 +89,37 @@ final class Stage {
     func picture(_ name: String) { OpenPickleTests.picture(window.contentView, name) }
 }
 
+/// 초점을 옮기는 시험은 한 번에 하나만 한다. 함께 돌면 SwiftUI 가 다른 창의 초점을 놓친다.
+struct FocusTrait: TestTrait, TestScoping {
+    private actor Turn {
+        private var taken = false
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+
+        func take() async {
+            if taken { await withCheckedContinuation { waiting.append($0) } } else { taken = true }
+        }
+
+        func leave() { if waiting.isEmpty { taken = false } else { waiting.removeFirst().resume() } }
+    }
+
+    private static let turn = Turn()
+
+    func provideScope(for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void) async throws {
+        await Self.turn.take()
+        let result = await Result { try await function() }
+        await Self.turn.leave()
+        try result.get()
+    }
+}
+
+extension Trait where Self == FocusTrait {
+    static var focus: FocusTrait { FocusTrait() }
+}
+
+private extension Result where Failure == Error {
+    init(_ body: () async throws -> Success) async { do { self = .success(try await body()) } catch { self = .failure(error) } }
+}
+
 @MainActor
 func picture(_ view: NSView?, _ name: String) {
     guard let folder = ProcessInfo.processInfo.environment["OPEN_PICKLE_PICTURES"], let view,

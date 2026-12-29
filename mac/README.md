@@ -11,9 +11,9 @@ Bearer 토큰으로 붙습니다. macOS 15 이상에서 돌고, 바깥 패키지
 - ⌘F 지난 글 찾기
 - 답, 승인 요청, 예약 결과 알림. 창을 닫아도 앱은 메뉴 막대에 남아 알립니다.
 - ⌃⌥P 로 다른 앱 위에 작은 창 띄우기. 설정에서 바꾸거나 끕니다.
+- ⌘3 관리 창. 스케줄, 맡긴 일, 기억, 규칙, 볼트를 보고 고칩니다.
 
-브라우저 넘겨받기와 로그인이나 결제 카드 적기는 아직 폰에서만 됩니다. 맥에서는 "폰에서 이어 해 주세요"로 보입니다. 스케줄, 기억, 규칙, 볼트,
-맡긴 일의 목록 화면도 아직 폰에만 있습니다.
+브라우저 넘겨받기와 로그인이나 결제 카드 적기는 아직 폰에서만 됩니다. 맥에서는 "폰에서 이어 해 주세요"로 보입니다.
 
 ## 만들기
 
@@ -40,6 +40,7 @@ open -n --env OPEN_PICKLE_URL=http://127.0.0.1:8000 --env OPEN_PICKLE_API_TOKEN=
 
 - 주소는 `https://` 여야 합니다. `http://` 는 Tailscale(`*.ts.net`)과 이 맥에서만 됩니다.
 - 토큰은 열쇠고리에만 둡니다.
+- 볼트에 적는 값은 `https://` 서버나 이 맥 안의 서버로만 보내고, 이 맥에는 남기지 않습니다.
 - 마지막 대화 50개를 `~/Library/Application Support/com.openpickle.mac/` 에 두어 켜자마자 보입니다. 본인만 읽을 수 있습니다.
 - 받은 파일은 `~/Library/Caches/com.openpickle.mac/` 에 두고, 하루 지난 것은 앱을 켤 때 지웁니다.
 - 설정에서 연결을 지우면 토큰, 대화, 받은 파일을 함께 지웁니다.
@@ -51,10 +52,12 @@ Sources/OpenPickleKit/    화면이 없는 부분. 통신, 채팅의 상태, 글
 ├── ChatModel.swift       하나뿐인 채팅의 상태
 ├── Timeline.swift        글의 순서와 서버 기록과의 병합
 ├── RuntimeAPI.swift      REST 와 /ws/chat
+├── Lists.swift           관리 창의 목록을 읽고 바꾸는 규칙
 └── Reply.swift           답의 마크다운
 Sources/OpenPickle/       화면. 창의 틀과 설정은 SwiftUI, 대화 목록과 본문과 입력 칸은 AppKit
 ├── Desk.swift            창들과, 알림을 눌렀을 때 갈 곳
 ├── MessageList.swift     말풍선과 승인 카드의 목록
+├── ManageView.swift      관리 창
 └── ApprovalCard.swift    승인 카드
 Tests/                    시험. FakeServer 는 시험마다 두는 가짜 서버
 ```

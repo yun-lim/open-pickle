@@ -274,6 +274,46 @@ public struct RuntimeAPI: Sendable {
         guard (200..<300).contains(status) else { throw HTTPFailure(status: status, body: data) }
         return try Self.decoder().decode(Reply.self, from: data)
     }
+
+    // MARK: 관리 창의 목록
+
+    func list<Item: Codable & Sendable>(_ path: [String]) async -> ListState<Item> {
+        guard let (status, data) = try? await answer("GET", path) else { return .unavailable }
+        switch status {
+        case 200: return (try? Self.decoder().decode(Listed<Item>.self, from: data)).map { .items($0.items) } ?? .unavailable
+        case 401, 403: return .signInRequired
+        case 404: return .unsupported
+        case 503 where HTTPFailure(status: status, body: data).code == "vault_disabled": return .unsupported
+        default: return .unavailable
+        }
+    }
+
+    /// 스스로 다시 보내지 않는다. 답을 받지 못했으면 서버가 처리했는지 모른다.
+    func write<Item: Codable & Sendable>(
+        _ method: String, _ path: [String], _ body: [String: JSONValue]? = nil, timeout: TimeInterval = 20
+    ) async -> WriteOutcome<Item> {
+        guard let (status, data) = try? await answer(method, path, body, timeout: timeout) else { return .unconfirmed }
+        switch status {
+        case 200, 201: return (try? Self.decoder().decode(Item.self, from: data)).map { .saved($0) } ?? .unconfirmed
+        case 202, 204: return .done
+        case 401, 403: return .signInRequired
+        case 404: return .gone
+        case 409, 422: return HTTPFailure(status: status, body: data).message.map { .rejected($0) } ?? .unavailable
+        default: return .unavailable
+        }
+    }
+
+    func answer(_ method: String, _ path: [String], _ body: [String: JSONValue]? = nil, timeout: TimeInterval = 20) async throws -> (status: Int, data: Data) {
+        var request = request(method, path, timeout: timeout)
+        if let body {
+            request.httpBody = try JSONEncoder().encode(body)
+            request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        }
+        let fresh = URLSession(configuration: configuration, delegate: NoRedirect.shared, delegateQueue: nil)
+        defer { fresh.finishTasksAndInvalidate() }
+        let (data, response) = try await fresh.data(for: request)
+        return ((response as? HTTPURLResponse)?.statusCode ?? 0, data)
+    }
 }
 
 private final class NoRedirect: NSObject, URLSessionTaskDelegate {
