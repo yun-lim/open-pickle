@@ -108,7 +108,7 @@ def wait_note(title, t=40):
         time.sleep(.5)
     return False
 def schedule(title):
-    s = api("POST", "/schedules", dict(title=title, prompt=f"[예약:{title}] 알려 줘", schedule_type="daily", daily_time="09:00")); return s["id"]
+    s = api("POST", "/schedules", dict(title=title, prompt=f"[예약:{title}] 알려 줘", schedule_type="daily", daily_time=time.strftime("%H:%M", time.gmtime(time.time() + 9 * 3600 - 600)))); return s["id"]
 def run_schedule(i): return api("POST", f"/schedules/{i}/run")
 def newer(name, n=70): api("POST", "/_seed", dict(items=[dict(role="user" if i % 2 else "assistant", text=f"{name} 뒤에 쌓인 글 {i}") for i in range(1, n + 1)]))
 def tap_note(title, name):
