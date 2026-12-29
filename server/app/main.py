@@ -1162,8 +1162,9 @@ async def _run_chat(
         # 매듭지은 것은 _settle 이 그 일의 이름으로 대화에 적는다.
         shown_later = job is None and outcome.name != SETTLE
         await _record_tool(rt, task_id, conversation_id, outcome, in_chat=shown_later)
-        if stopping():
-            # 멈추는 쪽이 곧 이 답을 끊는다. 그사이 모델이 한마디 더 쓰지 않게 기다리고, 멈추지 못했으면 이어서 한다.
+        if turn is not None and turn.stopping:
+            # 멈추는 쪽이 곧 이 답을 끊는다. 그사이 모델이 한마디 더 쓰지 않게 기다리고, 멈추지 못했으면 이어서 한다. 맡긴 일이
+            # 쓰던 글은 멈추면 남지 않는다.
             async with busy:
                 pass
 
