@@ -304,7 +304,8 @@ def shop(tmp_path, monkeypatch):
 
     class Handler(BaseHTTPRequestHandler):
         def answer(self):
-            body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+            self.body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            body = self.body.decode(errors="replace")
             if self.path != "/favicon.ico":
                 seen.append(f"{self.command} {self.path}")
                 if "login=" in self.headers.get("Cookie", ""):

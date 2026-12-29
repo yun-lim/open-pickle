@@ -2668,6 +2668,13 @@ components:
           description: id 처럼 '자세히' 에 접어 두는 것
           items:
             $ref: '#/components/schemas/ApprovalLine'
+        files:
+          type: array
+          description: |
+            승인하면 밖으로 나갈 파일(`browser_upload`). 사진이면 앱이 `GET /api/v1/files/{id}` 로 받아 작게 보인다. 이름과
+            크기는 lines 에도 있다. 이 칸이 없던 서버의 카드에는 없다
+          items:
+            $ref: '#/components/schemas/FileInfo'
 
     ApprovalLine:
       type: object

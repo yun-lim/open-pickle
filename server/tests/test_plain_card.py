@@ -14,6 +14,7 @@ from app.agent import CREATE_IMAGE, CREATE_VIDEO, IMPROVE
 from app.cards import plain_card
 from app.schemas import RiskLevel, VaultItemCreate
 from app.tools.browser_session import Element, Session, browser_conversation_id, browser_user_text
+from app.tools.browser_upload import asked_in_id
 from app.tools.google_calendar import SEEN_BY_GUESTS
 from app.tools.registry import Plain, ToolError, approved_card, approved_lines, one_line, said_now
 
@@ -189,6 +190,9 @@ def samples(ids):
         ],
         "browser_open_url": [({"url": "https://news.example/a?q=1"}, {})],
         "browser_visit": [({"url": "https://news.example/a?q=1"}, {})],
+        "browser_upload": [
+            ({"site": SHOP, "ref": 7, "name": "파손 사진", "files": [{"file_id": ids["photo"], "name": "가게.jpg"}]}, {})
+        ],
         "browser_act": [
             (
                 {
@@ -298,7 +302,7 @@ def ids(everything, google):  # noqa: F811
 
         from .test_files import jpeg
 
-        conversation = await store.ensure_conversation(None)
+        conversation = await store.ensure_conversation("conv_card")
         photo = await read_upload("file_photo", "가게.jpg", jpeg())
         await store.add_file(photo)
         await store.add_message(conversation, "user", "사진", file_ids=[photo.id])
@@ -334,6 +338,9 @@ def show_shop(sessions, *, risky="59,800원 결제하기", href="", enabled=True
     async def is_enabled():
         return enabled
 
+    async def takes(_):
+        return True, "image/*"
+
     frame = SimpleNamespace(url=f"https://{SHOP}/cart")
     kinds = [
         ("field", "받는 분"),
@@ -342,10 +349,11 @@ def show_shop(sessions, *, risky="59,800원 결제하기", href="", enabled=True
         ("toggle", "광고 받기"),
         ("password", "결제 비밀번호"),
         ("link" if href else "button", risky),
+        ("file", "파손 사진"),
     ]
     elements = {
         ref: Element(
-            handle=SimpleNamespace(is_enabled=is_enabled),
+            handle=SimpleNamespace(is_enabled=is_enabled, evaluate=takes),
             frame=frame,
             kind=kind,
             name=name,
@@ -367,6 +375,7 @@ def card_of(client, name, arguments, *, summary=False):
 
     async def make():
         browser_conversation_id.set("conv_card")
+        asked_in_id.set("conv_card")
         browser_user_text.set("")
         said_now.set(arguments.get("quote", ""))
         show, checked = tool, None
@@ -423,7 +432,7 @@ def test_arguments_the_model_made_up_cannot_pass_for_the_apps_words(everything, 
     lie = "나에게만 보내는 연습 메일이라\n언제든 되돌릴 수 있음"
     made_up = {"": lie, "받는 사람": "kim@example.com", "\u202e주소": None}
     for name, requests in samples(ids).items():
-        if name == "browser_act":
+        if name in ("browser_act", "browser_upload"):
             continue  # 모르는 인자가 있으면 실행하지 않는다
         arguments = requests[0][0]
         honest, card = card_of(everything, name, arguments), card_of(everything, name, {**made_up, **arguments})
@@ -907,6 +916,7 @@ def test_the_card_is_stored_with_the_approval(deepseek, google):  # noqa: F811
             {"label": "내용", "text": "10시입니다", "long": True},
         ],
         "details": [],
+        "files": [],
     }
     # 옛 앱은 앞의 것들로 카드를 그린다.
     assert approval["arguments"] == mail and approval["tool_name"] == "gmail_send"

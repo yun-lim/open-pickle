@@ -312,6 +312,9 @@ class ApprovalCard(APIModel):
     effects: list[str] = Field(description="승인하면 일어나는 일 (메일이 나감, 되돌릴 수 없음)")
     lines: list[ApprovalLine]
     details: list[ApprovalLine] = Field(description="id 처럼 '자세히' 에 접어 두는 것")
+    files: list[FileInfo] = Field(
+        default=[], description="승인하면 밖으로 나갈 파일. 앱이 사진을 작게 보인다. 이름과 크기는 lines 에도 있다"
+    )
 
 
 class Approval(APIModel):

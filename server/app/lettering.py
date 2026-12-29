@@ -186,7 +186,7 @@ async def put_text(
         raise BrowserLoadError("그림에 글자를 넣는 데 너무 오래 걸려 멈췄습니다") from None
     file = await read_upload(file_id, f"{title}.jpg", data)
     note = "\n".join(["얹은 글자:", *lettering.lines, f"글자를 넣기 전 그림: {picture.id}"])
-    return replace(file, pages=[note])
+    return replace(file, pages=[note], made=True)
 
 
 def without_text(picture: FileRecord) -> FileRecord:

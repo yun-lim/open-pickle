@@ -268,6 +268,7 @@ from .tools.browser_session import (
     browser_task_id,
     browser_user_text,
 )
+from .tools.browser_upload import PageUploads, asked_in_id
 from .tools.browser_worker import WebPageReader
 from .tools.files import build_file_tools, made_files
 from .tools.google_calendar import WEEKDAYS, build_calendar_tools
@@ -631,6 +632,7 @@ def build_runtime(settings: Settings) -> Runtime:
     )
     runtime.tools.extend(runtime.browser_sessions.tools())
     runtime.tools.register(PagePhotos(runtime.browser_sessions, vault, store).tool())
+    runtime.tools.register(PageUploads(runtime.browser_sessions, vault, store).tool())
     runtime.handovers = BrowserHandovers(
         runtime.browser_sessions, browser_reader, partial(_announce_handover, runtime)
     )
@@ -1304,6 +1306,8 @@ async def _run_chat(
     try:
         asking_message_id.set(user_message_id)
         browser_conversation_id.set(conversation_id)
+        # 예약 실행은 따로 만든 대화에서 하지만, 사용자는 파일을 자기 대화에 붙여 두었다.
+        asked_in_id.set(MAIN_CONVERSATION_ID if leave_card is not None else origin.conversation_id)
         browser_task_id.set(task_id)
         browser_in_job.set(job is not None)
         browser_in_chat.set(turn is not None)

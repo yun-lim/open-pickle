@@ -45,6 +45,7 @@ async def plain_card(tool: Tool, arguments: dict[str, Any]) -> s.ApprovalCard | 
         effects=list(plain.effects),
         lines=[_shown(line) for line in lines if not line.aside],
         details=[_shown(line) for line in lines if line.aside],
+        files=list(plain.files),
     )
 
 

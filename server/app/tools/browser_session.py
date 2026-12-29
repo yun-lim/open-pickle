@@ -20,10 +20,10 @@ import json
 import logging
 import re
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Coroutine
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 from urllib.parse import parse_qsl, unquote_plus, urldefrag, urlsplit
 from weakref import WeakKeyDictionary
@@ -50,6 +50,7 @@ from .human_check import find_human_check
 from .look_around import site_of
 from .registry import (
     FIRST_MAY_BE_DONE,
+    Card,
     Line,
     Plain,
     Tool,
@@ -286,9 +287,9 @@ DESCRIBE_JS = """
   const type = tag === 'input' || tag === 'button' ? (el.type || '').toLowerCase() : '';
   const rect = el.getBoundingClientRect();
   const style = getComputedStyle(el);
-  const visible = el.isConnected && rect.width > 0 && rect.height > 0 &&
-    style.visibility !== 'hidden' && style.display !== 'none' && !el.disabled &&
-    !['hidden', 'file'].includes(type);
+  const file = type === 'file';
+  const visible = el.isConnected && !el.disabled && (file || rect.width > 0 && rect.height > 0 &&
+    style.visibility !== 'hidden' && style.display !== 'none' && type !== 'hidden');
   const here = location.href.split('#')[0];
   let kind = 'button', href = '';
   if (tag === 'a' && /^https?:/.test(el.href) && el.href.split('#')[0] !== here &&
@@ -296,18 +297,26 @@ DESCRIBE_JS = """
     kind = 'link';
     href = el.href;
   } else if (tag === 'input' && type === 'password') kind = 'password';
+  else if (file) kind = 'file';
   else if (tag === 'input' && ['checkbox', 'radio'].includes(type)) kind = 'toggle';
   else if (tag === 'select') kind = 'select';
   else if (tag === 'textarea' || el.isContentEditable ||
            (tag === 'input' && !['submit', 'button', 'image', 'reset'].includes(type))) kind = 'field';
   const byId = (el.getAttribute('aria-labelledby') || '').split(/\\s+/)
     .map(id => id && document.getElementById(id)?.innerText).filter(Boolean).join(' ');
+  // 파일 칸은 보통 숨겨 두고 옆의 버튼이 연다. 이름이 없으면 그 칸 하나만 담은 가장 큰 덩어리의 글로 부른다.
+  let around = '';
+  for (let up = file && el.parentElement; up && !up.matches('form, table, tbody, body'); up = up.parentElement) {
+    const text = up.innerText || '';
+    if (size(text) > 60 || up.querySelectorAll('input[type=file]').length > 1) break;
+    around = text;
+  }
   const names = [
     el.getAttribute('aria-label'), byId,
     [...(el.labels || [])].map(label => label.innerText).join(' '),
     el.placeholder, tag === 'input' && kind === 'button' ? el.value : '',
     tag === 'select' || kind === 'field' ? '' : el.innerText,
-    el.title, el.querySelector?.('img[alt]')?.alt, el.alt, el.name, el.id,
+    el.title, el.querySelector?.('img[alt]')?.alt, el.alt, around, el.name, el.id,
   ];
   const name = (names.find(value => value && value.trim()) || '').replace(/\\s+/g, ' ').trim();
   // 주소로 보내는 폼(method=get)이면 무엇이 보내는지 본다. 칸에서 엔터를 치면 그 폼의 첫 제출 버튼을 누른 것과 같다.
@@ -385,7 +394,9 @@ DESCRIBE_JS = """
     checked: kind === 'toggle' ? el.checked : null,
     options: kind === 'select' ? [...el.options].map(o => o.label.trim()) : [],
     locked: writes && (el.readOnly === true || el.getAttribute('aria-readonly') === 'true'),
-    off: kind !== 'link' && !!el.closest('[aria-disabled="true"]'), aside: !!el.closest('[aria-hidden="true"]'),
+    off: kind !== 'link' && !!el.closest('[aria-disabled="true"]'),
+    aside: !!el.closest('[aria-hidden="true"]') || file && !el.parentElement?.getClientRects().length,
+    files: file ? [...el.files].map(f => f.name) : [], many: file && el.multiple, accept: file ? el.accept : '',
     id: el.name || el.id || '', about, masked, filled: !!value?.trim(), value: masked ? '' : value,
     sends,
   };
@@ -1585,6 +1596,10 @@ class BrowserSessions:
             line += f" 선택지: {', '.join(info['options'][:MAX_OPTIONS])}"
             if (more := len(info["options"]) - MAX_OPTIONS) > 0:
                 line += f" 외 {more}개"
+        if element.kind == "file":
+            line += f" ({info['accept'][:60]} 만 받음)" if info["accept"] else ""
+            line += " (여러 개 받음)" if info["many"] else ""
+            line += f" 넣어 둔 파일: {', '.join(info['files'])}" if info["files"] else " (비어 있음)"
         if info["value"] is not None:
             line += self._value(session, element, info)
         if element.locked:
@@ -1611,28 +1626,35 @@ class BrowserSessions:
             where = ".".join(str(part) for part in exc.errors()[0]["loc"]) or "인자"
             raise ToolError(f"{where} 이(가) 올바르지 않습니다") from None
 
-    def _plan(self, session: Session, act: Act) -> list[tuple[Step, Element]]:
+    @staticmethod
+    def find(session: Session, site: str, ref: int, name: str) -> Element:
         """모델이 고른 번호와 이름이 마지막으로 읽은 페이지와 같은지 확인한다."""
         if session.stopped_by:
             raise ToolError(
                 f"사람 확인이 필요한 페이지라 멈췄습니다 ({session.stopped_by}). {ASK_USER}"
             )
-        if act.site != session.site:
+        if site != session.site:
             raise ToolError(f"site 는 지금 열린 사이트인 '{session.site}' 이어야 합니다")
+        element = session.elements.get(ref)
+        if element is None or element.name != name:
+            raise ToolError(
+                f"ref 와 name 이 페이지와 다릅니다([{ref}] '{name}'). browser_look 으로 다시 확인하세요"
+            )
+        if REDACTED in element.name and any(
+            other.name == element.name and other.raw_name != element.raw_name
+            for other in session.elements.values()
+        ):
+            raise ToolError(
+                f"'{element.name}' 이(가) 여럿이고 가린 값만 달라 어느 것인지 알 수 없습니다. {ASK_USER}"
+            )
+        return element
+
+    def _plan(self, session: Session, act: Act) -> list[tuple[Step, Element]]:
         plan = []
         for number, step in enumerate(act.steps, 1):
-            element = session.elements.get(step.ref)
-            if element is None or element.name != step.name:
-                raise ToolError(
-                    f"{number}번째 단계의 ref 와 name 이 페이지와 다릅니다. browser_look 으로 다시 확인하세요"
-                )
-            if REDACTED in element.name and any(
-                other.name == element.name and other.raw_name != element.raw_name
-                for other in session.elements.values()
-            ):
-                raise ToolError(
-                    f"'{element.name}' 이(가) 여럿이고 가린 값만 달라 어느 것인지 알 수 없습니다. {ASK_USER}"
-                )
+            element = self.find(session, act.site, step.ref, step.name)
+            if element.kind == "file":
+                raise ToolError(f"'{step.name}' 은(는) 파일을 넣는 칸입니다. browser_upload 를 쓰세요")
             if element.locked and step.action in ("fill", "fill_vault"):
                 raise ToolError(f"'{step.name}' 에는 글을 적을 수 없습니다. click 으로 눌러서 고르세요")
             pressed = step.action == "click" and element.locked
@@ -1650,12 +1672,28 @@ class BrowserSessions:
     def plan(self, session: Session, arguments: dict[str, Any]) -> list[tuple[Step, Element]]:
         return self._plan(session, self._parse(arguments))
 
+    def shown(self) -> Session:
+        """승인 카드를 띄울 화면. 승인한 뒤에 이 화면이 닫혔으면 하지 않는다(still_shown)."""
+        session = self._current()[1]
+        self._shown[browser_task_id.get()] = session
+        return session
+
+    def card(self, summary: str, plain: Plain) -> Card:
+        """browser_act 가 아닌 툴의 승인 카드. 다시 연 화면이거나 다시 하는 일이면 그렇게 적는다."""
+        lines = list(plain.lines)
+        if browser_task_id.get() in self._reopening:
+            summary += f"\n({REOPENED})"
+            lines.insert(1, Line("", REOPENED))
+        if browser_task_id.get() in self._again:
+            summary += f"\n{FIRST_MAY_BE_DONE}"
+            lines.insert(0, Line("", FIRST_MAY_BE_DONE))
+        return Card(summary, plain=replace(plain, lines=tuple(lines)))
+
     async def check(self, arguments: dict[str, Any]) -> None:
         """승인을 묻기 전에 실행할 수 있는 요청인지 확인한다."""
         from playwright.async_api import Error as PlaywrightError
 
-        _, session = self._current()
-        self._shown[browser_task_id.get()] = session
+        session = self.shown()
         session.saved_elsewhere = None
         plan = self._plan(session, self._parse(arguments))
         # 뒤의 단계는 앞 단계에서 칸을 채우면 켜질 수 있어 첫 단계만 본다.
@@ -1837,13 +1875,13 @@ class BrowserSessions:
         ToolUnsure 다. 읽기만 하는 주소가 열리지 않은 것은 다시 해도 되므로 ToolError 다.
         """
         if approved_card.get() is not None:
-            self._still_shown()
+            self.still_shown()
         key, session = self._current()
         async with self._hold(session):
             self._touch(key, session)
             act = self._parse(arguments)
             plan = self._plan(session, act)
-            await self._verify(session, plan, looking=self._looking(session, plan))
+            await self._verify(session, [element for _, element in plan], looking=self._looking(session, plan))
             step, element = plan[-1]
             is_link = step.action == "click" and element.kind == "link"
             from_vault = [e for s, e in plan if s.action == "fill_vault"]
@@ -1940,6 +1978,24 @@ class BrowserSessions:
             reading = self._read_after(session, pressed=True, searched=searched)
             return await self._in_time(session, reading, pressed=True, searched=searched)
 
+    async def press(self, session: Session, element: Element, work: Callable[[], Awaitable[None]]) -> str:
+        """승인받은 일을 element 에 하고, browser_act 로 누른 것처럼 결과 화면을 돌려준다. using() 안에서 부른다."""
+        await self._verify(session, [element])
+        session.turn += 1
+        session.acted = {element.frame}
+        frames = [element.frame] if element.frame is not session.page.main_frame else []
+        session.window.press(session.page, *(_host(frame.url) for frame in frames))
+        # 넣은 파일은 '다음' 처럼 평범한 버튼으로도 나간다. 글을 적었을 때처럼 이 사이트에서는 누를 때마다 묻는다.
+        session.window.looking = None
+        session.window.guarded.add(site_of(session.site))
+        session.files.ask(pressed=True, approved=True)
+        if stop_wanted.get()():
+            raise ToolError(STOPPED_BEFORE)
+        self._expect_answers(session)
+        session.window.presses()
+        await work()
+        return await self._in_time(session, self._read_after(session, pressed=True), pressed=True)
+
     def _expect_answers(self, session: Session) -> None:
         self._expect_nothing(session)
         session.answers = Answers(session.context)
@@ -1950,7 +2006,7 @@ class BrowserSessions:
             session.answers.stop()
             session.answers = None
 
-    def _still_shown(self) -> None:
+    def still_shown(self) -> None:
         """승인 카드를 띄운 화면이 아직 열려 있는지. 같은 이름의 버튼이 있어도 새로 연 화면에서는 누르지 않는다."""
         task_id = browser_task_id.get()
         shown = self._shown.get(task_id)
@@ -1959,11 +2015,11 @@ class BrowserSessions:
             self.reopening(task_id)
             raise ToolError(SCREEN_GONE)
 
-    async def _verify(self, session: Session, plan: list[tuple[Step, Element]], *, looking: bool) -> None:
+    async def _verify(self, session: Session, elements: list[Element], *, looking: bool = False) -> None:
         """승인을 기다리는 동안 페이지가 바뀌었으면 아무것도 하지 않는다. 찾아보기로 누르는 것(looking)은 사람이 보지 않으므로
         묻지 않게 한 까닭도 그대로여야 한다."""
         same = _host(session.page.url) == session.site
-        for _, element in plan if same else []:
+        for element in elements if same else []:
             try:
                 info = (await element.frame.evaluate(DESCRIBE_JS, [element.handle]))[0]
                 index = session.page.frames.index(element.frame)

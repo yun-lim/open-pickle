@@ -298,7 +298,7 @@ class ImageMaker:
             file = await read_upload(file_id, f"{title}.png", data)
             if file.kind != "image":
                 raise MediaFailed("그림 서버의 답에 그림이 없습니다")
-            return file
+            return replace(file, made=True)
         except asyncio.CancelledError:
             end = LEFT
             raise

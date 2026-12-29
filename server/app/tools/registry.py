@@ -91,6 +91,8 @@ class Plain:
     lines: tuple[Line, ...]
     # 툴의 title 로는 하려는 일과 맞지 않을 때만 적는다.
     title: str = ""
+    # 승인하면 밖으로 나갈 파일. 앱이 사진을 작게 보인다. 옛 앱은 보이지 못하므로 이름과 크기를 줄에도 적는다.
+    files: tuple[FileInfo, ...] = ()
 
 
 @dataclass(frozen=True)

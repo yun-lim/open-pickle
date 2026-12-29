@@ -328,6 +328,7 @@ async def make_file(
         data=data,
         # 조판하기 전 글로 남겨, 고쳐 달라고 할 때 제목과 표를 그대로 다시 쓴다.
         pages=split_text(content),
+        made=True,
     )
 
 

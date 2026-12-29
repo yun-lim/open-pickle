@@ -160,7 +160,7 @@ class Window:
     backs: int = 0
     # '이 사이트에서 찾아보기'를 승인받은 태스크와 페이지와 사이트(look_around)
     looking: tuple[str | None, Any, str] | None = field(default=None, repr=False)
-    # 글을 적었거나, 약속이 될 것을 승인받았거나, 결제 화면이 떠서 찾아보기 없이 누를 때마다 묻는 사이트
+    # 글을 적거나 파일을 넣었거나, 약속이 될 것을 승인받았거나, 결제 화면이 떠서 찾아보기 없이 누를 때마다 묻는 사이트
     guarded: set[str] = field(default_factory=set)
     # 폼을 다시 보내도 되는지 화면을 보고 있는 사용자에게 묻는 것. 비서가 혼자 쓰는 창이면 없다.
     sends_again: Callable[[asyncio.Future[None]], Awaitable[bool]] | None = field(default=None, repr=False)
