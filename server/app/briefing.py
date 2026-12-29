@@ -76,10 +76,8 @@ ASK = (
     "꺼 둔 '{0.title}'을 켜면 매일 {0.daily_time} 에 보냅니다."
 )
 # "오늘 날씨 어때?", "우산 챙겨야 해?", "내일 할 일 뭐 있지?" 처럼 아침에 볼 것을 묻는 짧은 말
-_FOR_THE_DAY = re.compile(
-    r"날씨|기온|우산|미세 ?먼지|(?<![가-힣])[비눈](?:이|가|은|는|도)? ?(?:와|오|올|옴|내[려리])"
-    r"|(?:오늘|내일)[^\n]*(?:일정|할 ?일|챙길)"
-)
+_WEATHER = re.compile(r"날씨|기온|우산|미세 ?먼지|(?<![가-힣])[비눈](?:이|가|은|는|도)? ?(?:와|오|올|옴|내[려리])")
+_TO_DO = re.compile(r"(?:오늘|내일)[^\n]*(?:일정|할 ?일|챙길)")
 _SHORT = 40
 # 그런 물음에 쓰는 말. 이 밖의 말은 '발리' 같은 곳의 이름일 수 있다.
 _PLAIN = re.compile(
@@ -88,8 +86,14 @@ _PLAIN = re.compile(
     r"|[비눈밤낮밖](?:이|가|은|는|도|에)?|할|할일[은이]?|일[은이]?|주|주간|몇|몇도|도|도야|심해|심해요|뭐|뭐야|뭐지|뭘|무슨|좀|나|내|여기"
     r"|와|와요|오나요?|오니|올까요?|온대요?|오려나|내려|내리나|해|해요|할까요?|하나요?|하지|돼|되나|될까|야|야해|줘|줘요|주세요|봐|봐줘|들고|가져가야"
 )
-_LIVES = re.compile(r"사는 ?곳|산다|살고|살아|거주|집[은이]? |자택")
-_ASKS_BACK = re.compile(r"[?？]|(?:어느|어디|어떤)[^\n]{0,40}(?:알려|말씀|말해|적어|골라)")
+_LIVES = re.compile(r"사는 ?곳|(?<![을를] )산다|살고|살아|거주|(?<![가-힣])집[은이]? |자택")
+_SOMEONE_ELSE = re.compile(
+    r"(?:부모님?|어머니|아버지|엄마|아빠|할머니|할아버지|동생|누나|언니|오빠|형|딸|아들|친구|동료)(?:은|는|이|가|의|께서) "
+)
+# 되묻는 답과 알아내지 못한 답
+_UNFINISHED = re.compile(
+    r"[?？]|(?:알려|말씀해|말해|적어|골라) ?주(?:시면|세요|십시오)|지 ?못했|못 ?(?:했|찾았|읽었)"
+)
 _LINK = re.compile(r"https?://\S+")
 _SENDS_IT = re.compile("날씨|브리핑")
 
@@ -147,13 +151,13 @@ async def ask_once(store: Store, said: str, answer: str) -> str:
     """꺼 둔 브리핑을 켤지 묻는 글. 이미 물었거나, 사용자가 브리핑을 건드렸거나, 어울리지 않는 때면 비운다.
 
     답이 되묻고 있으면 물음이 둘이 되고, 구글을 연결하라고 하고 있으면 권하는 것이 둘이 된다. 한 번밖에 못 묻는데 브리핑은
-    사는 곳의 날씨를 보내므로, 사는 곳을 모르거나 다른 곳을 물었으면 다음으로 미룬다.
+    사는 곳의 날씨를 보내므로, 사는 곳을 모르거나 다른 곳 이야기면 다음으로 미룬다.
     """
-    if len(said) > _SHORT or not _FOR_THE_DAY.search(said):
+    if len(said) > _SHORT or not (_WEATHER.search(said) or _TO_DO.search(said)):
         return ""
-    if "구글" in answer or _ASKS_BACK.search(_LINK.sub("", answer)):
+    if "구글" in answer or _UNFINISHED.search(_LINK.sub("", answer)):
         return ""
-    if await store.was_recorded(ASKED) or not _is_about_home(said, await store.list_memories()):
+    if await store.was_recorded(ASKED) or not _is_about_home(said, answer, await store.list_memories()):
         return ""
     schedules = await store.list_schedules()
     waiting = [x for x in schedules if x.prompt == WITHOUT_GOOGLE and _untouched(x) and not x.enabled]
@@ -164,11 +168,24 @@ async def ask_once(store: Store, said: str, answer: str) -> str:
     return ASK.format(waiting[0])
 
 
-def _is_about_home(said: str, memories: list[s.Memory]) -> bool:
-    homes = " ".join(memory.content for memory in memories if _LIVES.search(memory.content))
-    others = [word for word in re.findall(r"\w+", said) if not _PLAIN.fullmatch(word)]
-    # "수원은" 처럼 조사가 붙은 말도 사는 곳이면 된다.
-    return bool(homes) and all(word in homes or len(word) > 2 and word[:-1] in homes for word in others)
+def _is_about_home(said: str, answer: str, memories: list[s.Memory]) -> bool:
+    homes = [
+        word
+        for memory in memories
+        if _LIVES.search(memory.content) and not _SOMEONE_ELSE.search(memory.content)
+        for word in re.findall(r"\w+", memory.content)
+        if not _PLAIN.fullmatch(word) and not word.startswith("사용자")
+    ]
+
+    def is_home(word: str) -> bool:
+        # "수원은" 처럼 조사가 붙은 말도 된다.
+        return any(home.startswith(part) for part in (word, word[:-1]) if len(part) > 1 for home in homes)
+
+    asked = [word for word in re.findall(r"\w+", said) if not _PLAIN.fullmatch(word)]
+    if not homes or not all(map(is_home, asked)):
+        return False
+    # 발리 이야기를 잇는 "내일은 비 와?" 에는 곳 이름이 없다.
+    return not _WEATHER.search(said) or any(map(is_home, re.findall(r"\w+", answer)))
 
 
 def _untouched(schedule: s.Schedule) -> bool:

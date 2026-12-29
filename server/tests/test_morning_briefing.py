@@ -227,7 +227,10 @@ def test_the_waiting_briefing_is_suggested_once(deepseek):  # noqa: F811
         ("노트북 추천해 줘. " + "가볍고 오래가는 것으로 부탁해. " * 3 + "그리고 오늘 날씨도", SUNNY),
         ("비용이 얼마야?", "3만 원입니다."),
         ("오늘 날씨 어때?", "서울은 맑습니다. 어느 동네(예: 파주 운정)인지 알려 주시면 다시 찾아 드릴게요.\n\n출처: 네이버"),
+        ("오늘 날씨 어때?", "수원은 맑습니다. 동네 이름을 알려 주시면 더 정확히 찾아 드릴게요."),
+        ("오늘 날씨 어때?", "수원 날씨를 확인하지 못했습니다. 잠시 뒤 다시 물어봐 주세요."),
         ("발리 날씨 어때?", "발리는 지금 비가 옵니다."),
+        ("내일은 비 와?", "내일 발리는 소나기가 옵니다."),
         ("주말에 제주도 날씨 알려 줘", "제주는 토요일에 맑습니다."),
         ("내일 하와이 비 와?", "내일 하와이는 맑습니다."),
     ],
@@ -276,9 +279,18 @@ def test_the_briefing_is_suggested_when_asked_about_home(deepseek, said):  # noq
     assert told(client, said).endswith(ASKED)
 
 
-def test_the_suggestion_waits_until_the_home_is_known(deepseek):  # noqa: F811
+@pytest.mark.parametrize(
+    "known",
+    [
+        "사용자는 땅콩 알레르기가 있다",
+        "사용자의 부모님은 수원에 산다",
+        "사용자가 좋아하는 맛집 목록에 수원 갈비가 있다",
+        "사용자는 매달 수원에서 커피 원두를 산다",
+    ],
+)
+def test_the_suggestion_waits_until_the_home_is_known(deepseek, known):  # noqa: F811
     client, _ = deepseek([text_reply(SUNNY)])  # noqa: F811
-    offer(client, "사용자는 땅콩 알레르기가 있다")
+    offer(client, known)
     assert told(client, "오늘 날씨 어때?") == SUNNY
     client.portal.call(client.app.state.runtime.store.add_memory, "사용자의 집은 수원이다. 집은 영통구")
     assert told(client, "오늘 날씨 어때?").endswith(ASKED)
