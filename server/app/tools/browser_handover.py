@@ -26,9 +26,11 @@ from ..router import ToolSpec
 from ..store import new_id, utcnow
 from .browser_session import (
     ELEMENT_SELECTOR,
+    SECRET_FIELD,
     BrowserSessions,
     Session,
     _host,
+    _words,
     browser_conversation_id,
     browser_task_id,
 )
@@ -83,10 +85,13 @@ FOCUSED_JS = """() => {
   while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
   return el;
 }"""
+# 칸에 든 글, 비밀번호 칸인지, 칸의 이름들
 WRITTEN_JS = """el => {
-  if (el.isContentEditable) return el.innerText;
+  if (el.isContentEditable) return [el.innerText, false, ''];
   const other = ['button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'range', 'color', 'file'];
-  return el.matches('textarea') || (el.matches('input') && !other.includes(el.type)) ? el.value : '';
+  const writes = el.matches('textarea') || (el.matches('input') && !other.includes(el.type));
+  const names = [el.name, el.id, el.autocomplete, el.placeholder, el.title, el.ariaLabel, ...[...(el.labels ?? [])].map(l => l.innerText)];
+  return writes ? [el.value, el.type === 'password', names.filter(Boolean).join(' ')] : ['', false, ''];
 }"""
 
 # 그 자리에 누를 수 있는 것이 있는지. 스크립트로만 받는 것은 손가락 모양 커서로 알아본다.
@@ -235,8 +240,6 @@ class BrowserHandovers:
         """
         session.refuse_again()
         session.lent = True
-        # 이제 사용자가 직접 로그인한다.
-        session.code_pass = None
         session.checked.clear()
         status, seen = await self._hand_over(session, reason, browser_task_id.get())
         if status == "expired":
@@ -548,6 +551,9 @@ class BrowserHandovers:
                     await mouse.move(action.to_x * width, action.to_y * height, steps=20)
                     await mouse.up()
                 case s.BrowserText():
+                    # 세 자리를 다 적으면 다음 칸으로 넘어가는 CVC 칸이 있어 적기 전에 본다.
+                    if (await self._written(page))[1]:
+                        handover.session.remember(handover.run, secret=True)
                     await keyboard.type(action.text.get_secret_value())
                 case s.BrowserKey():
                     await keyboard.press(action.key)
@@ -604,9 +610,14 @@ class BrowserHandovers:
         elif len(page.context.pages) > 1:
             await page.close()
 
+    async def _remember_written(self, session: Session, page: Any) -> None:
+        """커서가 있는 칸에 실제로 들어 있는 글을 가릴 글에 더한다."""
+        written, secret = await self._written(page)
+        session.remember(written, secret=secret)
+
     @staticmethod
-    async def _remember_written(session: Session, page: Any) -> None:
-        """커서가 있는 칸에 실제로 들어 있는 글을 가릴 글에 더한다. 칸이 iframe 안에 있어도 읽는다."""
+    async def _written(page: Any) -> tuple[str, bool]:
+        """커서가 있는 칸에 든 글과, 비밀번호나 카드의 칸인지. 칸이 iframe 안에 있어도 읽는다."""
         from playwright.async_api import Error as PlaywrightError
 
         # 쓰자마자 페이지가 넘어갔으면 읽을 칸이 없다.
@@ -616,9 +627,11 @@ class BrowserHandovers:
                 while frame is not None:
                     focused = (await frame.evaluate_handle(FOCUSED_JS)).as_element()
                     if focused is None:
-                        return
+                        return "", False
                     frame = await focused.content_frame()
-                session.remember(await focused.evaluate(WRITTEN_JS))
+                written, masked, names = await focused.evaluate(WRITTEN_JS)
+                return written, masked or SECRET_FIELD.search(_words(names)) is not None
+        return "", False
 
     @staticmethod
     async def _answer_dialog(
