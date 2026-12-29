@@ -273,7 +273,7 @@ internal class HandoverSession(
     /** 마지막 입력을 하지 못한 이유. */
     var notice by mutableStateOf<String?>(null)
 
-    /** 방금 답한 창 뒤의 화면이라, 눌러도 서버가 아직 받지 않는다. */
+    /** 막 뜬 창이거나 방금 답한 창 뒤의 화면이라, 눌러도 서버가 아직 받지 않는다. */
     private var holding by mutableStateOf(false)
 
     /** 지금 할 수 없는 이유 가운데 사용자에게 보일 것. */

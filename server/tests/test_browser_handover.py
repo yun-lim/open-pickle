@@ -1221,6 +1221,7 @@ async def test_the_app_is_told_how_long_a_press_is_ignored(phone, shop, monkeypa
     await phone.call("browser_visit", url=shop[0])
     running, handover = await phone.ask()
     dialogs, full = phone.handovers._find(handover.id).dialogs, browser_handover.BEHIND_SECONDS * 1000
+    monkeypatch.setattr(browser_handover, "DIALOG_SECONDS", 1)
 
     async def wait_ms():
         return (await phone.handovers.screen(handover.id))[2]
@@ -1229,9 +1230,15 @@ async def test_the_app_is_told_how_long_a_press_is_ignored(phone, shop, monkeypa
     await phone.tap(handover, 500)
     for message in "하나", "둘":
         await settled(lambda message=message: asyncio.sleep(0, [d.message for d in dialogs] == [message]))
-        # 앞의 창에 막 답했어도 새 창의 단추는 누를 수 있다.
+        # 창의 그림을 받은 앱이 다음 화면을 청해야 세기 시작한다. 앞의 창에 막 답했어도 이 창의 시간만 센다.
+        assert await wait_ms() == 1000
+        left = await wait_ms()
+        assert 0 < left <= 1000
+        await phone.tap(handover, 500, x=0.75)
+        assert [d.message for d in dialogs] == [message]
+        await asyncio.sleep(left / 1000)
         assert await wait_ms() == 0
-        await answered(phone, handover, 0.75)
+        await phone.tap(handover, 500, x=0.75)
     assert full - 200 < await wait_ms() <= full
     await asyncio.sleep(0.5)
     assert 0 < await wait_ms() <= full - 500

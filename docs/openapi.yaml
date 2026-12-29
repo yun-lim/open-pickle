@@ -1421,8 +1421,9 @@ paths:
               schema: { type: string }
             X-Handover-Wait-Ms:
               description: |
-                이 화면을 눌러도 되기까지 남은 밀리초. 0 이면 바로 눌러도 됩니다. `alert`, `confirm` 창에 답한 직후에는
-                그 뒤의 화면에 온 누르기와 끌기를 204 로 답하고 버리며, 글과 키는 503 으로 답합니다.
+                이 화면을 눌러도 되기까지 남은 밀리초. 0 이면 바로 눌러도 됩니다. `alert`, `confirm` 창이 막 떴을 때 온
+                입력은 204 로 답하고 버립니다. 창에 답한 직후에는 그 뒤의 화면에 온 누르기와 끌기를 204 로 답하고
+                버리며, 글과 키는 503 으로 답합니다.
               schema: { type: integer, minimum: 0 }
           content:
             image/jpeg: {}

@@ -185,9 +185,13 @@ class _Handover:
             self.dialog_opened.clear()
 
     def wait_ms(self) -> int:
-        """방금 답한 창 뒤의 화면을 눌러도 되기까지 남은 시간. 지금 보내는 화면이 그 뒤의 첫 화면일 수도 있다."""
-        since = max(0, asyncio.get_running_loop().time() - self.behind_at)
-        return math.ceil(max(0, BEHIND_SECONDS - since) * 1000)
+        """막 뜬 창이나 방금 답한 창 뒤의 화면을 눌러도 되기까지 남은 시간. 지금 보내는 화면이 그 첫 화면일 수도 있다."""
+        now = asyncio.get_running_loop().time()
+        if self.dialogs:
+            since, needs = 0 if self.dialog_seen_at is None else now - self.dialog_seen_at, DIALOG_SECONDS
+        else:
+            since, needs = max(0, now - self.behind_at), BEHIND_SECONDS
+        return math.ceil(max(0, needs - since) * 1000)
 
     async def sends_again(self, leaves: asyncio.Future[None]) -> bool:
         """폼을 다시 보내도 되는지 사용자가 고를 때까지 기다린다. 묻던 화면이 없어지면(leaves) 창을 닫고 보내지 않는다."""
@@ -462,7 +466,7 @@ class BrowserHandovers:
         if moved != handover.info:
             await self._announce(moved, moved=True)
             handover.info = moved
-        return image, host, 0 if handover.dialogs else handover.wait_ms()
+        return image, host, handover.wait_ms()
 
     @staticmethod
     async def _shoot(cdp: Any) -> dict[str, Any] | None:
