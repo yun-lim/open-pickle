@@ -55,6 +55,23 @@ class VaultListClientTest {
     }
 
     @Test
+    fun `쓴 기록은 이름과 사이트와 칸 이름만 읽고 값이 와도 버린다`() = runBlocking {
+        val state = client(200, """{"items":[
+            {"item_id":"vlt_1","label":"cgv-main","host":"m.cgv.co.kr","fields":["username","password"],
+             "used_at":"2026-12-27T00:00:00Z","value":"fixture-secret"},
+            {"item_id":"vlt_2","label":null,"host":"pay.shop.example","fields":["number","cvc"],"used_at":"2026-12-26T00:00:00Z"}]}""").uses()
+        val items = (state as VaultUsesState.Available).items
+        assertEquals(VaultUse("cgv-main", "m.cgv.co.kr", listOf("username", "password"), "2026-12-27T00:00:00Z"), items[0])
+        assertEquals(listOf("로그인 ID, 비밀번호", "카드 번호, cvc"), items.map { it.fieldsText })
+        assertEquals("인증 앱 코드", VaultUse(host = "m.cgv.co.kr", fields = listOf("totp")).fieldsText)
+        assertEquals(null, items[1].label)
+        assertFalse(state.toString().contains("fixture-secret"))
+        assertEquals("GET https://example.test/api/v1/vault/uses", requests.single().let { "${it.method} ${it.url}" })
+        assertEquals(VaultUsesState.Unsupported, client(404).uses())
+        for (code in listOf(200, 401, 503, null)) assertEquals(VaultUsesState.Unavailable, client(code, "{}").uses())
+    }
+
+    @Test
     fun `고른 항목만 한 번 지우고 답이 없으면 모른다고 한다`() = runBlocking {
         assertEquals(VaultDelete.Deleted, client(204).delete("a/b"))
         assertEquals("DELETE /api/v1/vault/items/a%2Fb", requests.single().let { "${it.method} ${it.url.encodedPath}" })

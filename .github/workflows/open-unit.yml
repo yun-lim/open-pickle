@@ -10,7 +10,7 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix: {code: [order-new, r1, r2, w1, w2, w3, w4, w5]}
+      matrix: {code: [after]}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with: {persist-credentials: false}
@@ -19,10 +19,10 @@ jobs:
       - name: Tests
         run: |
           M=android/app/src/main/java/com/openpickle/app; S=scratch/${{ matrix.code }}; ONLY="--tests *ChatScreenTest --tests *NoticeOverSheetTest"
-          [ ${{ matrix.code }} = order-old ] && cp scratch/old/*.kt android/app/src/test/java/com/openpickle/app/ui/; case ${{ matrix.code }} in w*|r*) rm android/app/src/test/java/com/openpickle/app/ui/AaFirstTest.kt android/app/src/test/java/com/openpickle/app/ui/AppThreadTest.kt ;; esac
-          case ${{ matrix.code }} in w*) ONLY='--continue' ;; order*) ONLY='--tests *AaFirstTest --tests *ChatScreenTest --tests *GoogleSheetTest' ;; app) ONLY='--tests *AppThreadTest' ;; r*) ONLY='--tests *RuleSheetTest --tests *GoogleSheetTest --tests *JobSheetTest' ;; esac
+          [ -f $S/ChatScreen.kt ] && cp $S/ChatScreen.kt $M/ui/; [ -f $S/MainActivity.kt ] && cp $S/MainActivity.kt $M/
+          case ${{ matrix.code }} in after*) ONLY="--continue" ;; esac
           printf 'allprojects { tasks.withType(Test).configureEach { testLogging { events "started", "failed" } } }' > /tmp/log.gradle
-          case ${{ matrix.code }} in w*) R=2 ;; r*) R=10 ;; *) R=1 ;; esac
+          case ${{ matrix.code }} in after*) R=1 ;; *) R=3 ;; esac
           set -f; for i in $(seq $R); do (cd android && timeout 500 bash ./gradlew --no-daemon -I /tmp/log.gradle :app:testDebugUnitTest --rerun $ONLY) > /tmp/out.log 2>&1; echo "RESULT ${{ matrix.code }} run $i exit $?"
           grep -E "STARTED" /tmp/out.log | tail -3; awk '/STARTED/{print $1}' /tmp/out.log | uniq -c | head -80
           grep -E "^e:|^w:.*(NoticeOver|MainActivity|ChatScreen|Sheet)|FAILED|BUILD|went wrong|tests completed" -A3 /tmp/out.log | cut -c1-900
@@ -32,11 +32,7 @@ jobs:
           print("RESULT total", sum(int(x.get("tests")) for x in s), "failed", sum(int(x.get("failures")) + int(x.get("errors")) for x in s), "skipped", sum(int(x.get("skipped")) for x in s))
           for x in s:
               for c in x.iter("testcase"):
-                  for f in c.findall("failure"): print("RESULT fail", c.get("name"), "|", " ".join((f.get("message") or "").split())[:1500])
-              for l in (x.findtext("system-out") or "").splitlines():
-                  if l.startswith("RACE"): print("RESULT", l[:300])
-              for l in (x.findtext("system-err") or "").splitlines():
-                  if l.startswith("Exception in thread"): print("RESULT leak", x.get("name").split(".")[-1], l[:200])
+                  for f in c.findall("failure"): print("RESULT fail", c.get("name"), "|", " ".join((f.get("message") or "").split())[:500])
           PY
           done
         shell: bash {0}

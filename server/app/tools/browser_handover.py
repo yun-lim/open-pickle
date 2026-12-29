@@ -64,6 +64,10 @@ SEND_AGAIN = (
 DIALOG_BUTTONS = (0.6, 0.7)
 # 창이 폰에 보인 지 얼마 되지 않았으면 답으로 받지 않는다. "결제" 를 두 번 누른 것이 확인이 되지 않게 한다.
 DIALOG_SECONDS = 0.7
+# 창에 답한 뒤 그 뒤의 화면을 폰에 보내고 이만큼 지나야 누른 것을 받는다. 그림이 가고 누른 것이 오는 시간까지 넣은 것이다.
+BEHIND_SECONDS = 1.5
+# 답한 뒤 이 안에 또 누르면 연달아 누르는 것으로 보고 다음 화면부터 다시 센다. 계속 그러면 천천히 다시 눌러도 받지 못한다.
+REPEAT_SECONDS = 3
 DIALOG_HTML = """<!doctype html><meta charset="utf-8"><style>
 body {{ margin: 0; height: 100vh; background: #5b5b60; font: 17px/1.5 sans-serif; color: #111 }}
 main {{ position: absolute; left: 24px; right: 24px; bottom: 30%; background: #fff; border-radius: 14px }}
@@ -152,8 +156,9 @@ class _Handover:
     dialog_sent: bool = False
     dialog_seen_at: float | None = None
     dialog_opened: asyncio.Event = field(default_factory=asyncio.Event)
-    # 창에 마지막으로 답한 때
+    # 창에 마지막으로 답한 때와, 창 뒤의 화면을 폰에 보낸 때. 아직 보내지 않았으면 inf 다.
     answered_at: float = -math.inf
+    behind_at: float = -math.inf
     # 앞의 입력도 글이나 지우기여서 한 칸에 쓰는 중이면 그 창
     writing: Any = None
     # 이어서 보낸 글. 인증번호처럼 칸이 나뉘어도 하나로 가린다.
@@ -168,20 +173,36 @@ class _Handover:
         self.dialogs.append(dialog)
         self.dialog_opened.set()
 
-    async def sends_again(self) -> bool:
-        """폼을 다시 보내도 되는지 사용자가 고를 때까지 기다린다."""
+    def close_dialog(self, dialog: Any) -> None:
+        """답했거나 묻던 화면이 없어진 창을 닫는다. 그 단추를 누르려던 것은 창 뒤의 화면에 전하지 않는다."""
+        if dialog is self.dialogs[0]:
+            self.dialog_sent, self.dialog_seen_at = False, None
+        self.dialogs.remove(dialog)
+        self.answered_at, self.behind_at = asyncio.get_running_loop().time(), math.inf
+        if not self.dialogs:
+            self.dialog_opened.clear()
+
+    async def sends_again(self, leaves: asyncio.Future[None]) -> bool:
+        """폼을 다시 보내도 되는지 사용자가 고를 때까지 기다린다. 묻던 화면이 없어지면(leaves) 창을 닫고 보내지 않는다."""
         # 스스로 되풀이해서 새로 고치는 페이지가 창으로 화면을 계속 가리지 않게, 누르기 전에는 또 묻지 않는다.
         if self.declined:
             return False
         answer = asyncio.get_running_loop().create_future()
         asking = next((dialog for dialog in self.dialogs if isinstance(dialog, _Resend)), None)
         if asking is None:
-            self.on_dialog(_Resend(answer))
+            asking = _Resend(answer)
+            self.on_dialog(asking)
+            # 묻기 바로 전에 누른 것이 다음 새로 고침을 허락하면, 답하기 전에 폼이 나간다.
+            self.session.window.pressed_at = -math.inf
         else:
             # 창은 하나만 두고, 답은 마지막에 끊은 것에 쓴다.
             await asking.dismiss()
             asking.answer = answer
-        return await answer
+        await asyncio.wait({answer, leaves}, return_when=asyncio.FIRST_COMPLETED)
+        if answer.done():
+            return answer.result()
+        self.close_dialog(asking)
+        return False
 
 
 class BrowserHandovers:
@@ -214,6 +235,8 @@ class BrowserHandovers:
         """
         session.refuse_again()
         session.lent = True
+        # 이제 사용자가 직접 로그인한다.
+        session.code_pass = None
         session.checked.clear()
         status, seen = await self._hand_over(session, reason, browser_task_id.get())
         if status == "expired":
@@ -428,13 +451,14 @@ class BrowserHandovers:
         return image, host
 
     async def _capture(self, handover: _Handover) -> bytes:
-        if not handover.dialogs:
+        while not handover.dialogs:
             cdp = await self._window(handover)
             shot = await self._unless_dialog(
                 handover,
                 cdp.send("Page.captureScreenshot", {"format": "jpeg", "quality": JPEG_QUALITY}),
             )
             if shot is not None:
+                handover.behind_at = min(handover.behind_at, asyncio.get_running_loop().time())
                 return base64.b64decode(shot["data"])
         dialog = handover.dialogs[0]
         asks_us = isinstance(dialog, _Resend)
@@ -450,19 +474,26 @@ class BrowserHandovers:
             scale=PIXEL_RATIO,
             quality=JPEG_QUALITY,
         )
-        handover.dialog_sent = True
+        # 그리는 사이 없어졌거나 바뀐 창은 폰이 본 것으로 치지 않는다.
+        handover.dialog_sent = handover.dialogs[:1] == [dialog]
         return image
 
     async def _apply(self, handover: _Handover, action: s.BrowserInput, sent_at: float) -> None:
         from playwright.async_api import Error as PlaywrightError
 
-        # 창의 단추를 두 번 누르면 둘째는 창 뒤의 결제 버튼에 떨어진다. 그 버튼에 커서가 있으면 엔터도 그것을 누른다.
-        if sent_at - handover.answered_at < DIALOG_SECONDS and not isinstance(action, s.BrowserScroll | s.BrowserBack):
+        # 창의 단추를 여러 번 누르면 뒤의 것은 창 뒤의 결제 버튼에 떨어진다. 그 버튼에 커서가 있으면 엔터도 그것을 누른다.
+        early = not handover.dialogs and sent_at - handover.behind_at < BEHIND_SECONDS
+        if early and not isinstance(action, s.BrowserScroll | s.BrowserBack):
             if isinstance(action, s.BrowserText | s.BrowserKey):
                 # 글만 빠지고 이어서 보낸 엔터가 다른 것을 누르지 않게, 앱이 뒤의 것도 버리게 한다.
                 raise HandoverError("방금 답한 창 뒤의 화면입니다")
+            # 앱은 새 화면이 올 때까지 누른 것을 보내지 않으므로, 연달아 눌러도 띄엄띄엄 온다.
+            if sent_at - handover.answered_at < REPEAT_SECONDS:
+                handover.behind_at = math.inf
             return
         window, host = handover.session.window, _host(handover.session.page.url)
+        # 기다리는 사이 창이 없어져도, 창에 하려던 것이 새 화면의 버튼을 누르지 않게 한다.
+        asked = bool(handover.dialogs)
         # 무엇을 하려고 만졌는지는 알 수 없으므로 로그인한 것으로 보고 지킨다. 돌아올 창으로는 글을 쓴 곳만 본다.
         await window.sign_in(host)
         if isinstance(action, s.BrowserText):
@@ -471,7 +502,7 @@ class BrowserHandovers:
         window.press(handover.session.page)
         if not isinstance(action, s.BrowserScroll):
             handover.session.files.ask(approved=not isinstance(action, s.BrowserBack))
-        if handover.dialogs:
+        if asked or handover.dialogs:
             await self._answer_dialog(handover, action, sent_at)
             return
         page = handover.session.page
@@ -503,7 +534,8 @@ class BrowserHandovers:
             # 엔터나 버튼으로 페이지가 넘어가기 전에, 사이트가 고쳐 쓴 것까지 읽어 둔다.
             if was_writing and not writing:
                 await self._remember_written(handover.session, page)
-            if presses:
+            # 누를 자리를 보는 사이 묻는 창이 떴으면, 이 누르기가 다음 새로 고침을 허락하지 않는다.
+            if presses and not handover.dialogs:
                 window.presses()
             if presses or isinstance(action, s.BrowserBack):
                 handover.declined = False
@@ -597,11 +629,8 @@ class BrowserHandovers:
             return
         if handover.dialog_seen_at is None or sent_at - handover.dialog_seen_at < DIALOG_SECONDS:
             return
-        handover.dialog_sent, handover.dialog_seen_at = False, None
-        dialog = handover.dialogs.pop(0)
-        handover.answered_at = asyncio.get_running_loop().time()
-        if not handover.dialogs:
-            handover.dialog_opened.clear()
+        dialog = handover.dialogs[0]
+        handover.close_dialog(dialog)
         agrees = dialog.type == "alert" or action.x >= 0.5
         handover.declined = isinstance(dialog, _Resend) and not agrees
         if not isinstance(dialog, _Resend):

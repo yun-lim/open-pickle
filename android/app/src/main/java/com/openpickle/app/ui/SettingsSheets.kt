@@ -106,6 +106,7 @@ internal fun SettingsSheets(
     onSave: (ConnectionSettings) -> Unit,
     onConversationDeleted: () -> Unit,
     onOpenResult: (String) -> Unit,
+    http: OkHttpClient = remember { OkHttpClient() },
     notificationRow: @Composable () -> Unit,
 ) {
     val close = { onOpen(null) }
@@ -114,7 +115,6 @@ internal fun SettingsSheets(
         return
     }
     val back = { onOpen(SettingsPage.Home) }
-    val http = remember { OkHttpClient() }
     val api = remember(saved) { RuntimeApiClient(saved.runtimeUrl, saved.apiToken) }
     val schedules = remember(saved) { ScheduleListClient(saved, http) }
     val memories = remember(saved) { MemoryClient(saved, http) }

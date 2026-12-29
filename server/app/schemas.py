@@ -11,6 +11,9 @@ from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from pydantic_core import PydanticCustomError
+
+from .totp import BadKey, read_key
 
 
 class RiskLevel(str, Enum):
@@ -529,7 +532,8 @@ class ScheduleRunResponse(APIModel):
 VaultKind = Literal["login", "card", "address", "secret"]
 # 종류별 (필수, 선택) 필드
 VAULT_FIELDS: dict[str, tuple[set[str], set[str]]] = {
-    "login": ({"username", "password"}, set()),
+    # totp 는 인증 앱 설정 키다. 넣을 때는 키가 아니라 그 순간의 코드를 넣는다.
+    "login": ({"username", "password"}, {"totp"}),
     "card": ({"number", "exp_month", "exp_year"}, {"holder"}),
     "address": (
         {"name", "line1"},
@@ -540,6 +544,15 @@ VAULT_FIELDS: dict[str, tuple[set[str], set[str]]] = {
 HOST_PATTERN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]")
 # co.kr 처럼 여러 주인이 나눠 쓰는 도메인. 허용하면 그 아래 모든 사이트에 입력할 수 있게 된다.
 SHARED_SUFFIX_PATTERN = re.compile(r"(?:ac|co|com|edu|go|gov|ne|net|or|org|pe|re)\.[a-z]{2}")
+
+
+def _check_totp(key: SecretStr | None) -> None:
+    if key is not None:
+        try:
+            read_key(key.get_secret_value())
+        except BadKey as exc:
+            # 앱이 까닭을 보여 줄 수 있게 다른 오류와 나눈다.
+            raise PydanticCustomError("totp_key", str(exc)) from None
 
 
 class VaultItemCreate(APIModel):
@@ -572,6 +585,7 @@ class VaultItemCreate(APIModel):
             )
         if any(not 1 <= len(v.get_secret_value()) <= 8000 for v in self.fields.values()):
             raise ValueError("필드 값은 1~8000자여야 합니다")
+        _check_totp(self.fields.get("totp"))
         return self
 
 
@@ -592,25 +606,50 @@ class VaultItemList(APIModel):
     items: list[VaultItem]
 
 
+class VaultUse(APIModel):
+    """볼트 항목을 사이트에 넣은 기록 하나. 값은 없다."""
+
+    item_id: str
+    label: str | None = Field(description="항목의 이름. 지운 항목이면 null")
+    host: str = Field(description="값을 넣은 칸이 있던 페이지나 프레임의 호스트")
+    fields: list[str] = Field(description="넣은 필드의 이름")
+    used_at: datetime = Field(description="마지막 칸에 넣은 때")
+
+
+class VaultUseList(APIModel):
+    items: list[VaultUse] = Field(description="최근 것부터")
+
+
 VaultValue = Annotated[SecretStr, Field(min_length=1, max_length=8000)]
 
 
 class VaultItemUpdate(APIModel):
     """적은 필드만 바꾼다. 나머지 값과 이름, 도메인은 그대로다."""
 
-    fields: dict[str, VaultValue] = Field(min_length=1)
+    fields: dict[str, VaultValue] = Field(default_factory=dict)
+    # 지울 선택 필드
+    remove: set[str] = Field(default_factory=set, max_length=20)
+
+    @model_validator(mode="after")
+    def _something_to_change(self) -> VaultItemUpdate:
+        if not self.fields and not self.remove:
+            raise ValueError("바꾸거나 지울 필드를 적어야 합니다")
+        _check_totp(self.fields.get("totp"))
+        return self
 
 
 class LoginRequest(APIModel):
-    """비서가 로그인 화면에서 멈추고 띄운 카드. 사이트는 서버가 지금 열린 페이지의 주소로 정한다.
+    """비서가 로그인이나 결제 화면에서 멈추고 띄운 카드. 사이트는 서버가 지금 열린 페이지의 주소로 정한다.
 
     이야기하던 사이트 없이 띄운 카드는 site 와 host 가 비어 있고, 사이트도 사용자가 적는다.
     """
 
     id: str
+    # 볼트에 저장할 것. card 는 결제 카드다.
+    kind: Literal["login", "card"] = "login"
     conversation_id: str
     task_id: str
-    # 저장한 로그인을 쓸 수 있는 도메인과, 지금 열린 페이지의 호스트 (ASCII)
+    # 저장한 것을 쓸 수 있는 도메인과, 지금 열린 페이지의 호스트 (ASCII)
     site: str | None = None
     host: str | None = None
     # 주소를 다시 봐야 하는 까닭
@@ -633,11 +672,19 @@ class LoginRequestList(APIModel):
 
 
 class LoginValues(APIModel):
+    """카드에 적은 값. 로그인이면 앞의 넷, 결제 카드면 그다음 넷만 받는다. 저장한 것을 고칠 때 비운 값은 그대로 둔다."""
+
     # 사이트가 빈 카드에서만 쓴다. 카드에 사이트가 적혀 있으면 바꾸지 못한다.
     site: str | None = Field(default=None, max_length=2000)
-    # 저장한 로그인을 고칠 때 비우면 그대로 둔다.
     username: VaultValue | None = None
-    password: VaultValue
+    # 로그인을 고칠 때도 있어야 한다.
+    password: VaultValue | None = None
+    # 인증 앱 설정 키. 읽을 수 없는 키는 LoginRequests.save 가 까닭과 함께 거절한다.
+    totp: VaultValue | None = None
+    number: VaultValue | None = None
+    exp_month: VaultValue | None = None
+    exp_year: VaultValue | None = None
+    holder: VaultValue | None = None
     # 카드의 action 까지 승인한다. 거짓이면 저장만 한다.
     log_in: bool = False
 

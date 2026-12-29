@@ -12,6 +12,8 @@ internal data class VaultItem(
     val label: String,
     val domains: List<String>,
     @SerialName("created_at") val createdAt: String? = null,
+    /** 저장한 값의 이름. */
+    val fields: List<String> = emptyList(),
     /** 로그인 카드로 저장했으면 그때 열린 페이지의 호스트. */
     @SerialName("login_host") val loginHost: String? = null,
 ) {
@@ -22,6 +24,31 @@ internal data class VaultItem(
 
 @Serializable
 private data class VaultListPayload(val items: List<VaultItem>)
+
+/** 비서가 항목을 사이트에 넣은 기록 하나. 값은 오지 않는다. */
+@Serializable
+internal data class VaultUse(
+    /** 지운 항목이면 null 이다. */
+    val label: String? = null,
+    val host: String,
+    val fields: List<String>,
+    @SerialName("used_at") val usedAt: String? = null,
+) {
+    val fieldsText: String get() = fields.joinToString(", ") { name ->
+        VaultItemKind.entries.flatMap { it.fields }.find { it.name == name }?.used ?: name
+    }
+}
+
+@Serializable
+private data class VaultUsesPayload(val items: List<VaultUse>)
+
+internal sealed interface VaultUsesState {
+    data class Available(val items: List<VaultUse>) : VaultUsesState
+
+    /** 기록을 보여 주지 않던 때의 서버이다. */
+    data object Unsupported : VaultUsesState
+    data object Unavailable : VaultUsesState
+}
 
 internal sealed interface VaultListState {
     data class Available(val items: List<VaultItem>) : VaultListState
@@ -57,6 +84,18 @@ internal class VaultListClient(settings: ConnectionSettings, client: OkHttpClien
         }
     }
 
+    /** 최근에 쓴 것부터. 볼트 목록을 읽은 뒤에만 부르므로 연결 설정이 틀린 까닭은 나누지 않는다. */
+    suspend fun uses(): VaultUsesState {
+        val reply = http.send("GET", USES) as? RuntimeReply.Answered
+        return when (reply?.code) {
+            200 -> runCatching {
+                VaultUsesState.Available(RuntimeJson.decodeFromString<VaultUsesPayload>(reply.body).items)
+            }.getOrDefault(VaultUsesState.Unavailable)
+            404 -> VaultUsesState.Unsupported
+            else -> VaultUsesState.Unavailable
+        }
+    }
+
     suspend fun delete(id: String): VaultDelete = when (val reply = http.send("DELETE", "$PATH/${pathSegment(id)}")) {
         RuntimeReply.SignInRequired -> VaultDelete.SignInRequired
         RuntimeReply.InsecureConnection -> VaultDelete.InsecureConnection
@@ -74,5 +113,6 @@ internal class VaultListClient(settings: ConnectionSettings, client: OkHttpClien
 
     private companion object {
         const val PATH = "/api/v1/vault/items"
+        const val USES = "/api/v1/vault/uses"
     }
 }

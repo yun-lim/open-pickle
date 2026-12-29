@@ -59,7 +59,7 @@ import logging
 import re
 import secrets
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import partial
@@ -137,13 +137,7 @@ from .approvals import (
     without_receipt,
     without_unasked,
 )
-from .briefing import (
-    WITHOUT_GOOGLE,
-    add_briefing_once,
-    asked_now,
-    offer_briefing_once,
-    renew_briefing,
-)
+from .briefing import add_briefing_once, asked_now, offer_briefing_once, renew_briefing
 from .cards import plain_card
 from .config import Settings, get_settings
 from .connectors import (
@@ -293,7 +287,7 @@ from .tools.registry import (
     card_shown_at,
     stop_wanted,
 )
-from .tools.rules import Rules, RulesFull, build_rule_tools, rule_block
+from .tools.rules import Rules, RulesFull, build_rule_tools, dropped_block, rule_block
 from .tools.schedules import (
     REPORT_CONDITION,
     SCHEDULING_TOOLS,
@@ -627,7 +621,8 @@ def build_runtime(settings: Settings) -> Runtime:
         vault,
         partial(_announce_login, runtime),
         waits=lambda task_id, waits: store.add_audit("system", TOOL_WAITS, task_id, {"waits": waits}),
-        app_draws=partial(_app_draws_login, runtime),
+        app_draws=partial(_app_draws, runtime, "login"),
+        app_draws_card=partial(_app_draws, runtime, "card"),
     )
     if vault.enabled:
         runtime.tools.extend(runtime.logins.tools())
@@ -1089,13 +1084,16 @@ async def _run_chat(
         work = job or turn
         return work is not None and work.stopping
 
-    def leave_if_stopping() -> None:
+    async def leave_if_stopping() -> None:
         """멈추는 중이면 다음 일을 시작하지 않고 끝낸다. 쓴 글과 한 일은 멈추는 쪽이 남긴다."""
+        if turn is not None:
+            async with turn.being_stopped:
+                pass
         if stopping():
             raise asyncio.CancelledError
 
     async def on_start(tool: Tool, arguments: dict[str, Any]) -> None:
-        leave_if_stopping()
+        await leave_if_stopping()
         if tool.spec.name == ADD_TO_ANSWER:
             return  # 말을 넘기는 것은 사용자에게 보일 일이 아니다
         label = _tool_label(tool, arguments)
@@ -1170,7 +1168,7 @@ async def _run_chat(
 
     async def execute(approval_id: str, tool: Tool, timeout: float) -> ToolOutcome:
         async with busy:
-            leave_if_stopping()
+            await leave_if_stopping()
             stop_wanted.set(stopping)
             return await _execute_approved(rt, approval_id, tool, timeout)
 
@@ -1212,7 +1210,7 @@ async def _run_chat(
         asked_at.set(said[-1].sent_at)
         read_untrusted = overheard or bool(attached)
         origin.read_untrusted |= read_untrusted
-        leave_if_stopping()
+        await leave_if_stopping()
         if rt.jobs.unfinished():
             # 이 답이 방금 맡긴 일의 조건을 바꾸는 말일 수 있다.
             hidden.clear()
@@ -1301,8 +1299,8 @@ async def _run_chat(
         order = text if job is None else job.instructions
         wants_file = asks_for_file(order, history.messages)
         ordered = wants_action(order, history.messages)
-        # 예약 실행은 그 알림이 지금 도는 것이고, 맡긴 일에는 예약하는 툴이 없다.
-        timed = job is None and not answer_is_notice and wants_alert(order, history.messages)
+        # 예약 실행은 그 알림이 지금 도는 것이다.
+        timed = not answer_is_notice and wants_alert(order, history.messages)
         if earlier is not None:
             history.messages.append({"role": "system", "content": earlier.note(rt.tools)})
             if records := earlier.records(rt.tools):
@@ -1340,6 +1338,11 @@ async def _run_chat(
                 return await _settle_as_told(rt, approval_id, done)
 
             registry = registry.with_tool(build_settle_tool(settle_told))
+        # 그만 지키기로 한 뒤의 대화만 남으면 그 말도, 그렇게 쓴 답도 없어 더 알리지 않아도 된다.
+        ended = [r for r in await rt.store.ended_rules() if history.since and r.updated_at >= history.since]
+        saved_rules = await rt.store.list_rules()
+        if dropped := rt.vault.redact(dropped_block(saved_rules, ended)):
+            history.messages.append({"role": "system", "content": dropped})
         history.messages.append({"role": "user", "content": with_images(content, new_images(files))})
         if job is None:
             # 맡긴 일의 지시는 모델이 쓴 글이라 사용자가 한 말로 치지 않는다.
@@ -1352,7 +1355,7 @@ async def _run_chat(
         # "거기 몇 시까지 해?" 처럼 이어지는 말도 앞말과 함께 관련된 기억을 찾는다.
         said = history.known.user_text[-SAID_FOR_MEMORY_CHARS:]
         memories = rt.vault.redact(memory_block(await rt.store.list_memories(), said))
-        rules = rt.vault.redact(rule_block(await rt.store.list_rules()))
+        rules = rt.vault.redact(rule_block(saved_rules))
         now = _today_line()
         if registry.get(START_JOB) is not None:
             now += f"\n{JOB_RULE}"
@@ -2250,16 +2253,16 @@ async def _announce_handover(
     )
 
 
-async def _app_draws_login(rt: Runtime) -> bool | None:
-    """마지막으로 연결한 앱이 로그인 카드를 그릴 수 있는지. 서버를 켠 뒤 앱이 다시 연결하기를 잠시 기다리고, 그래도 없으면 None 이다."""
+async def _app_draws(rt: Runtime, card: str) -> bool | None:
+    """마지막으로 연결한 앱이 로그인이나 결제 카드의 카드(card)를 그릴 수 있는지. 서버를 켠 뒤 앱이 다시 연결하기를 잠시 기다리고, 그래도 없으면 None 이다."""
     with suppress(TimeoutError):
         async with asyncio.timeout(APP_SECONDS):
             await rt.app_connected.wait()
-    return "login" in rt.app_cards if rt.app_connected.is_set() else None
+    return card in rt.app_cards if rt.app_connected.is_set() else None
 
 
 async def _announce_login(rt: Runtime, login: s.LoginRequest) -> None:
-    """로그인 카드를 띄웠거나 끝났다고 알린다. 감사 로그에는 띄운 것과 끝난 것만 남긴다."""
+    """로그인이나 결제 카드를 저장하는 카드를 띄웠거나 끝났다고 알린다. 감사 로그에는 띄운 것과 끝난 것만 남긴다."""
     data = {"login": login.model_dump(mode="json")}
     if login.status != "waiting":
         # log_in 이면 카드에 적은 대로 넣고 누르는 것까지 사용자가 승인한 것이다.
@@ -2272,11 +2275,16 @@ async def _announce_login(rt: Runtime, login: s.LoginRequest) -> None:
         "system", "vault.login_asked", login.id, {"task_id": login.task_id, "site": login.site}
     )
     await rt.publish("vault.login.requested", data)
+    if login.kind == "card":
+        title, body = "카드 정보가 필요해요", f"{login.site} 에서 쓸 카드의 번호와 유효기간을 적어 주세요"
+    else:
+        title = "로그인이 필요해요" if login.site else "로그인 저장"
+        body = f"{f'{login.site} 의' if login.site else '저장할 사이트의'} 아이디와 비밀번호를 적어 주세요"
     await _notify(
         rt,
         kind="vault_login",
-        title="로그인이 필요해요" if login.site else "로그인 저장",
-        body=f"{f'{login.site} 의' if login.site else '저장할 사이트의'} 아이디와 비밀번호를 적어 주세요",
+        title=title,
+        body=body,
         payload={"login_id": login.id, **ids},
     )
 
@@ -3039,9 +3047,11 @@ async def _stop_answer(rt: Runtime, task_id: str) -> bool:
     무엇을 했는지는 모델의 말이 아니라 실행 기록으로 적는다. 멈추라고 한 것부터 저장해, 하던 일이 끝나기를 기다리는
     사이 서버가 꺼져도 다시 켠 뒤에 이어서 하지 않는다.
     """
-    await rt.store.add_audit("user", STOP_ASKED, task_id, {})
-    if (turn := rt.turns.get(task_id)) is not None:
-        turn.stopping = True
+    turn = rt.turns.get(task_id)
+    async with turn.being_stopped if turn is not None else nullcontext():
+        await rt.store.add_audit("user", STOP_ASKED, task_id, {})
+        if (turn := rt.turns.get(task_id)) is not None:
+            turn.stopping = True
     async with rt.busy(task_id):
         try:
             task = await rt.store.get_task(task_id)
@@ -3644,8 +3654,8 @@ async def _finish_schedule_run(
     hidden = {
         IMPROVE, *JOB_TOOLS, CHANGE_JOB, *MEDIA_TOOLS, *SCHEDULING_TOOLS, *RULE_TOOLS
     }
-    if schedule.prompt == WITHOUT_GOOGLE:
-        hidden.remove(LIST_JOBS)
+    if LIST_JOBS in schedule.prompt:
+        hidden.remove(LIST_JOBS)  # 구글 없는 브리핑. 사용자가 지시문에 더 적었어도 본다.
     tools = rt.tools.without(*hidden)
     prompt = due_now(asked_now(schedule), manual=manual)
     try:
@@ -4521,6 +4531,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def list_vault_items(rt: RuntimeDep, _: AuthDep = None) -> s.VaultItemList:
         return s.VaultItemList(items=await rt.vault.list())
 
+    @app.get("/api/v1/vault/uses", response_model=s.VaultUseList, tags=["vault"])
+    async def list_vault_uses(rt: RuntimeDep, _: AuthDep = None) -> s.VaultUseList:
+        """볼트 항목을 언제 어느 사이트에 넣었는지. 값은 없다."""
+        return s.VaultUseList(items=await rt.vault.uses())
+
     @app.delete(
         "/api/v1/vault/items/{item_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["vault"]
     )
@@ -4532,9 +4547,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def update_vault_item(
         item_id: str, body: s.VaultItemUpdate, rt: RuntimeDep, _: AuthDep = None
     ) -> s.VaultItem:
-        """적은 필드만 바꾼다. 이름과 도메인은 바꿀 수 없다."""
+        """적은 필드만 바꾸거나 지운다. 이름과 도메인은 바꿀 수 없다."""
         try:
-            item = await rt.vault.update(item_id, body.fields)
+            item = await rt.vault.update(item_id, body.fields, body.remove)
         except ToolError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
         if item is None:
@@ -4615,10 +4630,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         briefing = await add_briefing_once(rt.store) if _can_brief(result) else None
         if briefing is not None:
             await rt.publish("schedule.updated", {"schedule": briefing.model_dump(mode="json")})
-            note = (
-                f" 매일 아침 {briefing.daily_time} 에 일정과 메일, 날씨를 정리해 보냅니다. "
-                "그만 받으려면 대화에서 아침 브리핑을 꺼 달라고 하세요."
-            )
+            if not briefing.enabled:
+                note = " 아침 브리핑은 꺼져 있습니다. 대화에서 켜 달라고 하면 일정과 메일도 정리해 보냅니다."
+            else:
+                # 구글 없이 쓰던 브리핑은 사용자가 평일만 받거나 한 번만 받게 바꿨을 수 있다.
+                daily = briefing.schedule_type is s.ScheduleType.DAILY
+                note = (
+                    f" 매일 아침 {briefing.daily_time} 에 일정과 메일, 날씨를 정리해 보냅니다. "
+                    if daily
+                    else " 받으시던 아침 브리핑에 이제 일정과 메일도 넣습니다. "
+                ) + "그만 받으려면 대화에서 아침 브리핑을 꺼 달라고 하세요."
         if result.missing_scopes:
             missing = ", ".join(connector.service.scopes[scope] for scope in result.missing_scopes)
             return _connect_page(
