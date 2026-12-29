@@ -33,11 +33,13 @@ class HandoverClientTest {
         url: String = "https://example.test/runtime",
         location: String? = null,
         site: String? = null,
+        wait: String? = null,
     ) = HandoverClient(ConnectionSettings(url, "fixture-only"), OkHttpClient.Builder().addInterceptor { chain ->
         requests += chain.request()
         Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
             .code(status).message("Synthetic fixture").apply { location?.let { header("Location", it) } }
             .apply { site?.let { header("X-Handover-Site", it) } }
+            .apply { wait?.let { header("X-Handover-Wait-Ms", it) } }
             .body(body.toResponseBody("application/octet-stream".toMediaType())).build()
     }.build())
 
@@ -75,6 +77,13 @@ class HandoverClientTest {
         assertEquals("pay.example.com", site("pay.example.com"))
         assertEquals("", site(""))
         assertEquals(null, site(null))
+    }
+
+    @Test fun `the picture says how long to wait before a tap counts`() = runBlocking {
+        fun wait(millis: String?) =
+            runBlocking { (client(wait = millis).screen("hov_1") as HandoverReply.Ok).waitMillis }
+        assertEquals(1_500, wait("1500"))
+        listOf("0", null, "", "1.5").forEach { assertEquals(0, wait(it)) }
     }
 
     @Test fun `the list is read again when the server had closed the idle connection`() = runBlocking {
