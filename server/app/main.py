@@ -2175,7 +2175,10 @@ async def _done_anyway(rt: Runtime, task_id: str | None) -> str:
     if task is None or task.status not in (s.TaskStatus.FAILED, s.TaskStatus.CANCELED):
         return ""
     earlier = await earlier_work(rt.store, rt.tools, task.id, hidden_until=rt.vault.unredactable_until)
-    earlier = replace(earlier, outcomes=tuple(o for o in earlier.outcomes if o.changed))
+    # 됐는지 모르던 일은 사용자가 알려 준 대로 적는다. 안 됐다고 한 것은 서버가 새 카드로 따로 묻는다.
+    said = {a.id: a.settled for a in await rt.store.list_approvals(execution="unknown") if a.settled}
+    outcomes = [o for o in earlier.outcomes if o.changed and said.get(o.approval_id) != "not_done"]
+    earlier = replace(earlier, outcomes=tuple(replace(o, ok=o.ok or o.approval_id in said) for o in outcomes))
     did, doubtful = earlier.did(rt.tools), earlier.doubtful(rt.tools)
     if not (did or doubtful):
         return ""
