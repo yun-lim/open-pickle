@@ -14,6 +14,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -57,6 +58,7 @@ class ApprovalCardTest {
     val rules: RuleChain = RuleChain.outerRule(blankActivity).around(compose)
 
     private val pressed = mutableListOf<String>()
+    private val viewed = mutableListOf<String>()
 
     private fun show(card: String?, isNew: Boolean = false) {
         val approval = """{"id":"a","task_id":"t","tool_name":"gmail_send","summary":"메일 보내기 · 주간 보고","risk":"high",
@@ -67,6 +69,7 @@ class ApprovalCardTest {
                     ApprovalCard(
                         Json.decodeFromString<ApprovalDto>(approval), ApprovalAvailability.Actionable,
                         Instant.parse("2026-12-28T10:40:19Z"), isNew, { pressed += "승인" }, { pressed += "거절" },
+                        onView = { viewed += it.id },
                     )
                 }
             }
@@ -123,6 +126,19 @@ class ApprovalCardTest {
         show(card(line("받는 사람", people, false) + "," + line("내용", "10시에 봬요", true)))
         assertTrue("받는 사람 | $people" in read() && "내용 | 10시에 봬요" in read())
         compose.onAllNodes(hasText("나머지", substring = true)).assertCountEquals(0)
+    }
+
+    @Test
+    fun `밖으로 나갈 사진은 줄 아래에 작게 보이고 누르면 크게 본다`() {
+        fun file(id: String, name: String, kind: String) =
+            """{"id":"$id","name":"$name","mime":"x/y","size":10,"kind":"$kind","created_at":"2026-12-28T10:00:00Z"}"""
+        val files = listOf(file("f1", "앞.jpg", "image"), file("f2", "영수증.pdf", "pdf"), file("f3", "뒤.jpg", "image")).joinToString()
+        show(card(line("사이트", "shop.example", false)).dropLast(1) + ""","files":[$files]}""")
+        val said = read()
+        val at = said.indexOf("사이트 | shop.example")
+        assertEquals(listOf("사진 앞.jpg", "사진 뒤.jpg", "자세히"), said.subList(at + 1, at + 4))
+        compose.onNodeWithContentDescription("사진 뒤.jpg").performScrollTo().performClick()
+        assertEquals(listOf("f3"), viewed)
     }
 
     /** 새 카드가 뜨고 [millis] 가 지났다. */
