@@ -53,12 +53,28 @@ internal fun RuleSheet(client: RuleClient, onBack: () -> Unit, onDismiss: () -> 
     var busy by remember { mutableStateOf(false) }
     var confirmingDelete by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
+    // 켜거나 끄고 답을 받지 못한 규칙. 바꾸려던 대로 적혀 있고, 다시 읽은 목록과 견줘 알릴 말을 정한다.
+    var unsure by remember { mutableStateOf<RuleItem?>(null) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(client, generation) { state = client.list() }
+    LaunchedEffect(client, generation) {
+        val read = client.list()
+        state = read
+        val asked = unsure
+        if (asked != null && read is RuleListState.Available) {
+            val now = read.items.find { it.id == asked.id }
+            notice = when {
+                now == null -> "이미 지워진 규칙입니다."
+                now.enabled == asked.enabled -> null
+                else -> "바뀌지 않았습니다. 다시 눌러 주세요."
+            }
+            unsure = null
+        }
+    }
 
     fun open(next: RuleEdit?, message: String? = null) {
         edit = next
+        unsure = null
         confirmingDelete = false
         notice = message
     }
@@ -68,10 +84,11 @@ internal fun RuleSheet(client: RuleClient, onBack: () -> Unit, onDismiss: () -> 
     }
 
     /** 한 번에 하나만 보낸다. 실패하면 쓰던 글을 그대로 두고 이유를 보인다. */
-    fun send(unconfirmed: String, failed: String, call: suspend () -> RuleWriteResult) {
+    fun send(unconfirmed: String, failed: String, asked: RuleItem? = null, call: suspend () -> RuleWriteResult) {
         if (busy) return
         busy = true
         notice = null
+        unsure = null
         scope.launch {
             val result = try {
                 call()
@@ -97,6 +114,7 @@ internal fun RuleSheet(client: RuleClient, onBack: () -> Unit, onDismiss: () -> 
                 RuleWriteResult.Unavailable -> notice = failed
                 RuleWriteResult.Unconfirmed -> {
                     notice = unconfirmed
+                    unsure = asked
                     if (edit == null) generation++
                 }
             }
@@ -106,6 +124,7 @@ internal fun RuleSheet(client: RuleClient, onBack: () -> Unit, onDismiss: () -> 
     fun toggle(rule: RuleItem) = send(
         unconfirmed = "바뀌었는지 확인하지 못했습니다. 새로고침해 확인해 주세요.",
         failed = "규칙을 바꾸지 못했습니다. 다시 시도해 주세요.",
+        asked = rule.copy(enabled = !rule.enabled),
     ) { client.setEnabled(rule.id, !rule.enabled) }
 
     fun save(current: RuleEdit) = send(

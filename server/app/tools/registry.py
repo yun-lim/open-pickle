@@ -214,6 +214,8 @@ class ToolOutcome:
     files: tuple[str, ...] = ()
     # 부른 인자(JSON). 실패한 것을 다시 한 것인지 견줄 때만 쓴다.
     arguments: str = field(default="", repr=False)
+    # '이 사이트에서 찾아보기' 카드로 승인받은 것. 이어지는 누르기에는 승인이 없으므로 승인 없이 한 것처럼 센다.
+    looks_around: bool = False
 
 
 class ToolRegistry:

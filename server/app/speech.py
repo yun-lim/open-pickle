@@ -99,7 +99,8 @@ _ACTS_ENGLISH = re.compile(
     r"|(?:book|reserve|order|buy|cancel|schedule|delete)\s+(?:a|an|the|my|it|that|this|\d)\b)",
     re.IGNORECASE,
 )
-QUOTED = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”|'[^'\n]*'|‘[^’\n]*’")
+# "I'll … it's" 의 작은따옴표는 여는 따옴표가 아니다.
+QUOTED = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”|(?<![A-Za-z])'[^'\n]*'|‘[^’\n]*’")
 _OFFERED = re.compile(
     r"(?:보낼|넣을|(?:예약|등록|추가|주문|결제|구매|신청|취소|삭제|변경|전송)할"
     r"|(?:보내|넣어|(?:예약|등록|추가|주문|신청|취소)해)\s?(?:드릴|줄|둘))까요?\s?[?？]"

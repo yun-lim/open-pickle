@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -115,8 +116,12 @@ internal val LocalOpenSheet = staticCompositionLocalOf { OpenSheet() }
 /** 시트가 열린 것으로 기억될 때까지 여는 횟수. 창의 높이가 0이면 몇 번을 열어도 그렇게 되지 않아 끝을 둔다. */
 private const val OPEN_TRIES = 5
 
+/** 폰을 가로로 든 것처럼 폭은 넓고 높이는 이보다 낮으면, 키보드가 떠도 쓰는 칸이 보이게 하단 액션을 본문 옆에 둔다. */
+private const val LOW_MAX_DP = 480
+private val SIDE_ACTIONS_WIDTH = 270.dp
+
 /**
- * v3 시트 공통 셸: 본문은 스크롤하고 하단 액션은 고정한다. [confirm] 이 있으면 본문이 길어도 보이도록
+ * v3 시트 공통 셸: 본문은 스크롤하고 하단 액션은 고정한다. 폰을 가로로 들면 액션은 본문 옆에 있다. [confirm] 이 있으면 본문이 길어도 보이도록
  * 하단 액션 자리에서 묻고, 뒤로 가기는 시트를 닫지 않고 묻기만 그만둔다. 두 버튼 줄은 자리가 같으므로
  * 바뀐 직후의 터치는 무시한다. 접근성 동작은 막지 않는다. [unsaved] 는 닫으면 사라질 글이 있는지다.
  * 뒤로 가기와 하단의 닫기 버튼은 [onBack] 을, 바깥을 누르거나 끌어내리는 것은 [onDismiss] 를 부른다.
@@ -164,6 +169,7 @@ internal fun OpenPickleSheet(
         snapshotFlow { sheetState.targetValue }.first { it != SheetValue.Hidden }
         repeat(OPEN_TRIES) { if (!sheetState.isVisible) sheetState.show() }
     }
+    val low = LocalConfiguration.current.run { screenWidthDp >= WIDE_MIN_DP && screenHeightDp < LOW_MAX_DP }
     val close: () -> Unit = {
         if (canDismiss) {
             scope.launch { sheetState.hide() }.invokeOnCompletion { currentOnBack() }
@@ -182,7 +188,7 @@ internal fun OpenPickleSheet(
         dragHandle = {
             Box(
                 Modifier
-                    .padding(top = 8.dp, bottom = 10.dp)
+                    .padding(top = if (low) 5.dp else 8.dp, bottom = if (low) 5.dp else 10.dp)
                     .size(width = 36.dp, height = 4.dp)
                     .background(extras.sheetHandle, CircleShape),
             )
@@ -201,13 +207,7 @@ internal fun OpenPickleSheet(
             delay(SWAP_GUARD_MS)
             settled = asking
         }
-        Column(Modifier.padding(horizontal = 22.dp)) {
-            Column(
-                Modifier
-                    .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState()),
-                content = content,
-            )
+        val question = @Composable {
             if (confirm != null) {
                 Column(
                     Modifier.padding(top = 14.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
@@ -219,11 +219,13 @@ internal fun OpenPickleSheet(
                     }
                 }
             }
+        }
+        val buttons = @Composable {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .ignoreTouch(settled != asking)
-                    .padding(top = 14.dp, bottom = 12.dp),
+                    .padding(top = if (low) 0.dp else 14.dp, bottom = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (confirm == null) {
@@ -232,6 +234,40 @@ internal fun OpenPickleSheet(
                     SecondaryButton("그만두기", confirm.onCancel, Modifier.weight(1f), confirm.enabled)
                     PrimaryButton(confirm.action, confirm.onConfirm, Modifier.weight(1.4f), confirm.enabled)
                 }
+            }
+        }
+        if (low) {
+            Row(Modifier.padding(horizontal = 22.dp), Arrangement.spacedBy(16.dp), Alignment.Bottom) {
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 12.dp),
+                    content = content,
+                )
+                Column(Modifier.width(SIDE_ACTIONS_WIDTH)) {
+                    // 묻는 말이 길면 이것만 민다. 버튼은 늘 보인다.
+                    Column(
+                        Modifier
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        question()
+                        if (asking) Spacer(Modifier.height(14.dp))
+                    }
+                    buttons()
+                }
+            }
+        } else {
+            Column(Modifier.padding(horizontal = 22.dp)) {
+                Column(
+                    Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    content = content,
+                )
+                question()
+                buttons()
             }
         }
     }
