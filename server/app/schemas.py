@@ -616,15 +616,17 @@ class VaultItemUpdate(APIModel):
 
 
 class LoginRequest(APIModel):
-    """비서가 로그인 화면에서 멈추고 띄운 카드. 사이트는 서버가 지금 열린 페이지의 주소로 정한다.
+    """비서가 로그인이나 결제 화면에서 멈추고 띄운 카드. 사이트는 서버가 지금 열린 페이지의 주소로 정한다.
 
     이야기하던 사이트 없이 띄운 카드는 site 와 host 가 비어 있고, 사이트도 사용자가 적는다.
     """
 
     id: str
+    # 볼트에 저장할 것. card 는 결제 카드다.
+    kind: Literal["login", "card"] = "login"
     conversation_id: str
     task_id: str
-    # 저장한 로그인을 쓸 수 있는 도메인과, 지금 열린 페이지의 호스트 (ASCII)
+    # 저장한 것을 쓸 수 있는 도메인과, 지금 열린 페이지의 호스트 (ASCII)
     site: str | None = None
     host: str | None = None
     # 주소를 다시 봐야 하는 까닭
@@ -647,11 +649,17 @@ class LoginRequestList(APIModel):
 
 
 class LoginValues(APIModel):
+    """카드에 적은 값. 로그인이면 앞의 셋, 결제 카드면 그다음 넷만 받는다. 저장한 것을 고칠 때 비운 값은 그대로 둔다."""
+
     # 사이트가 빈 카드에서만 쓴다. 카드에 사이트가 적혀 있으면 바꾸지 못한다.
     site: str | None = Field(default=None, max_length=2000)
-    # 저장한 로그인을 고칠 때 비우면 그대로 둔다.
     username: VaultValue | None = None
-    password: VaultValue
+    # 로그인을 고칠 때도 있어야 한다.
+    password: VaultValue | None = None
+    number: VaultValue | None = None
+    exp_month: VaultValue | None = None
+    exp_year: VaultValue | None = None
+    holder: VaultValue | None = None
     # 카드의 action 까지 승인한다. 거짓이면 저장만 한다.
     log_in: bool = False
 

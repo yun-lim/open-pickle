@@ -3,17 +3,19 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import threading
 
 import httpx
 import pytest
 
 from app.agent import ANSWER_SHAPE
+from app.main import MODEL_BUSY
 from app.router import ToolSpec, build_default_router
 from app.schemas import RiskLevel
 from app.tools.registry import Tool, ToolRegistry
 
 from .conftest import TOKEN
-from .test_runtime import receive_until, wait_for_task
+from .test_runtime import PATIENCE, receive_until, wait_for_task, wait_until_idle
 
 KEY = "test-key-value"
 
@@ -155,6 +157,65 @@ def test_a_busy_model_server_is_asked_again(deepseek, status, monkeypatch):
     # 상대가 알려 준 시간만큼 기다리되 끝없이 기다리지는 않는다.
     assert task["result"] == "답" and waited == [2.0, 20.0]
     assert sent[0] == sent[1] == sent[2]
+
+
+def test_waiting_for_a_busy_model_server_ends(deepseek, monkeypatch):
+    waited = []
+
+    async def sleep(seconds):
+        waited.append(seconds)
+
+    monkeypatch.setattr("app.router.model_router.RETRY_DELAYS", (2.0, 5.0, 10.0))
+    monkeypatch.setattr("app.router.model_router.BUSY_MAX_SECONDS", 7.0)
+    monkeypatch.setattr("app.router.model_router._sleep", sleep)
+    client, sent = deepseek([httpx.Response(429)])
+    task, _ = failed_chat(client)
+    assert "너무 많습니다" in task["error"]
+    # 더 기다리면 상한을 넘는 때부터는 다시 보내지 않는다.
+    assert waited == [2.0, 5.0] and len(sent) == 3
+
+
+def test_waiting_for_a_busy_model_server_is_shown(deepseek):
+    client, _ = deepseek([httpx.Response(429), httpx.Response(429), tool_reply("get_current_time"), text_reply("낮")])
+    with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
+        chat(client)
+        events = receive_until(ws, "chat.completed")
+    steps = [e["data"]["text"] for e in events if e["type"] == "tool.started"]
+    assert steps == [MODEL_BUSY, "현재 시각 확인"], "거듭 기다려도 한 번만 보인다"
+
+
+def test_stopping_while_waiting_for_a_busy_model_server(deepseek, monkeypatch):
+    waiting = threading.Event()
+
+    async def sleep(seconds):
+        waiting.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr("app.router.model_router._sleep", sleep)
+    client, sent = deepseek([httpx.Response(429), text_reply("답")])
+    task_id = chat(client)["task_id"]
+    assert waiting.wait(PATIENCE)
+    assert client.post(f"/api/v1/tasks/{task_id}/cancel").json()["status"] == "canceled"
+    wait_until_idle(client)
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_an_answer_that_failed_after_finding_something_says_how_to_go_on(deepseek, found):
+    async def search(arguments):
+        return "수영장은 9시에 연다"
+
+    looks = [tool_reply("web_search", '{"query": "수영장"}')] * found
+    # conftest 의 간격대로 세 번 더 청하고 그만둔다.
+    client, sent = deepseek([*looks, *[httpx.Response(429)] * 4, text_reply("9시입니다")])
+    client.app.state.runtime.tools.register(
+        Tool(ToolSpec("web_search", "검색"), RiskLevel.LOW, search, returns_untrusted=True)
+    )
+    task, error = failed_chat(client)
+    assert "너무 많습니다" in task["error"] and ("이어서 해 줘" in error["message"]) is found
+
+    wait_for_task(client, chat(client, "이어서 해 줘")["task_id"], "completed")
+    assert ("수영장은 9시에 연다" in sent[-1]["messages"][-1]["content"]) is found
 
 
 @pytest.mark.parametrize(

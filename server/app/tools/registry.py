@@ -40,6 +40,9 @@ approved_card: ContextVar[str | None] = ContextVar("approved_card", default=None
 approved_lines: ContextVar[ApprovalCard | None] = ContextVar("approved_lines", default=None)
 # 하는 사이에 사용자가 멈추라고 했는지. 승인받은 일은 결과가 나온 뒤에 멈추므로, 답을 오래 기다리는 툴은 이것을 보고 줄인다.
 stop_wanted: ContextVar[Callable[[], bool]] = ContextVar("stop_wanted", default=lambda: False)
+# 승인받은 버튼을 누르기 바로 전에 부른다. 멈추라고 한 것을 저장하는 중이면 기다리고, 저장하지 못했으면 False 다. 답은 이어서 하지만
+# 돈이 나갈 수 있는 버튼은 누르지 않는다.
+stop_saved: ContextVar[Callable[[], Awaitable[bool]] | None] = ContextVar("stop_saved", default=None)
 # 이번 답에 붙일, 모델이 만들었거나 받은 파일
 made_files: ContextVar[list[FileInfo]] = ContextVar("made_files")
 # 그 카드를 띄운 때. 몇 시간 뒤에 승인했으면 그사이 때가 지났거나 다른 일이 있었는지 툴이 본다.
@@ -54,6 +57,13 @@ class ToolError(Exception):
     승인이 필요한 툴은 아무 일도 일어나지 않은 것이 확실할 때만 던진다. 결과를 모르면 다른
     예외를 그대로 올려야 '미확인' 으로 기록된다.
     """
+
+    # 글에 저절로 바뀌는 것이 들어 있으면, 같은 실패인지 이 글로 견준다.
+    same_as: str = ""
+
+
+class AskFirst(ToolError):
+    """사용자에게 먼저 물어야 해 시작하지 않았다. 실패한 일이 아니므로 답의 실행 기록에 남기지 않는다. check 에서만 던진다."""
 
 
 class ToolUnsure(ToolError):
@@ -203,7 +213,7 @@ class ToolOutcome:
     changed: bool = False
     # 모델에 함께 보일 사진 (JPEG)
     images: tuple[bytes, ...] = ()
-    # 이미 한 일을 되풀이하지 않으려고 부르지 않았다. 한 일도 실패한 일도 아니므로 기록에 남기지 않는다.
+    # 이미 한 일을 되풀이하지 않으려고, 또는 먼저 물어야 해서 부르지 않았다. 한 일도 실패한 일도 아니므로 기록에 남기지 않는다.
     skipped: bool = False
     # 바꾸는 툴로 하려던 것 (approvals.target_of). 찾거나 읽기만 하는 툴이면 None 이다.
     target: str | None = None
@@ -213,6 +223,8 @@ class ToolOutcome:
     arguments: str = field(default="", repr=False)
     # '이 사이트에서 찾아보기' 카드로 승인받은 것. 이어지는 누르기에는 승인이 없으므로 승인 없이 한 것처럼 센다.
     looks_around: bool = False
+    # 실패가 앞의 것과 같은지 content 대신 견줄 글 (ToolError.same_as)
+    same_as: str = field(default="", repr=False)
 
 
 class ToolRegistry:

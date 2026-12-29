@@ -34,7 +34,7 @@ from ..approvals import needs_approval
 from ..router import ToolSpec
 from ..schemas import RiskLevel
 from ..store import Store
-from ..vault import MIN_REDACTED_LENGTH, REDACTED, _redaction_pattern
+from ..vault import EXPIRY, MIN_REDACTED_LENGTH, REDACTED, _redaction_pattern, can_fill
 from . import look_around
 from .browser_files import STILL_LOADING, Answers, PageFiles
 from .browser_window import Window, _host
@@ -45,6 +45,7 @@ from .browser_worker import (
     WebPageReader,
     is_domain_allowed,
 )
+from .card_fields import CARD_FIELDS, DoesNotFit, write_card
 from .human_check import find_human_check
 from .look_around import site_of
 from .registry import (
@@ -57,6 +58,8 @@ from .registry import (
     approved_card,
     approved_lines,
     made_files,
+    one_line,
+    stop_saved,
     stop_wanted,
 )
 
@@ -115,6 +118,10 @@ SCREEN_GONE = (
 REOPENED = "화면이 닫혀 다시 열었습니다"
 ASK_USER = "풀거나 우회하지 말고 browser_ask_user 로 사용자에게 화면을 넘기세요"
 TYPED = "[사용자가 입력한 값 숨김]"
+CARD_DOES_NOT_FIT = (
+    "'{}' 칸에 카드의 값이 온전히 들어가지 않아 멈췄습니다. 일부만 들어 있을 수 있습니다. 버튼은 누르지 않았습니다. 다시 하지 말고 "
+    "browser_ask_user 로 화면을 넘기세요"
+)
 
 NOT_RELOADED = (
     "누르지 않았는데 이 화면이 앞에서 보낸 것을 스스로 다시 보내려 했습니다. 그러면 주문이나 결제가 한 번 더 들어가므로 막았습니다. "
@@ -129,6 +136,7 @@ NOT_OPENED = "페이지를 열지 못했습니다. 주소를 확인하거나 잠
 CHECK_FIRST = "다시 열거나 누르지 말고, 그 사이트에서 확인한 뒤 되어 있지 않을 때만 다시 하세요"
 LOOK_LATER = "보낸 것은 끊지 않았으니, 잠시 뒤 browser_look 으로 다시 보면 늦게 온 결과나 파일이 있을 수 있습니다"
 STOPPED_BEFORE = "사용자가 멈추라고 해서 누르지 않았습니다"
+STOP_NOT_SAVED = "멈추라는 말을 저장하지 못해 누르지 않았습니다"
 STOPPED_AFTER = f"눌렀지만 결과가 나오기 전에 사용자가 멈추라고 해서 됐는지 알 수 없습니다. {CHECK_FIRST}"
 
 browser_conversation_id: ContextVar[str | None] = ContextVar(
@@ -253,6 +261,7 @@ VAULT_FIELD_NAMES = {
     "number": "카드 번호",
     "exp_month": "만료 월",
     "exp_year": "만료 연도",
+    "expiry": "만료 월/연도",
     "holder": "카드 명의",
     "name": "받는 사람",
     "line1": "주소",
@@ -422,12 +431,40 @@ class Act(BaseModel):
 
 # 요소를 만지지 못한 까닭. 오류의 글에는 페이지의 글도 섞여 있어 그대로 옮기지 않고 아는 말만 찾는다.
 COVERED = "가려졌거나 화면 밖에 있습니다. 먼저 닫을 창이나, 달력처럼 다음으로 넘기는 버튼이 있는지 보세요"
+INTERCEPTED = "intercepts pointer events"
 STUCK = {
-    "intercepts pointer events": COVERED,
+    INTERCEPTED: COVERED,
     "outside of the viewport": COVERED,
     "element is not enabled": "지금은 쓸 수 없습니다. 먼저 채우거나 골라야 할 것이 있는지 보세요",
     "element is not visible": "지금은 보이지 않습니다",
 }
+COVER_CHARS = 30
+# 요소의 가운데를 덮은 창의 제목. '닫기' 나 '오늘 하루 보지 않기' 는 창마다 있어 건너뛰고, 그림뿐인 창은 그림의 설명을 쓴다.
+# 글이 없는 어두운 막이 덮었으면 화면 가운데에 뜬 창을 본다. 투명한 막이면 무엇이 가렸는지 알 수 없다.
+COVER_JS = r"""
+el => {
+  const every =
+    /^((창|팝업|레이어)?\s*(닫기|close)|[x×✕]|.*((보지|열지|띄우지|표시하지)\s*(않|말)|안\s*(보기|열기)|그만\s*보기|don.?t show).*)?$/i;
+  const around = [];
+  for (let at = el; at; at = at.parentNode || at.host) around.push(at);
+  const title = top => [top.getAttribute('aria-label'), ...(top.innerText || '').split('\n'),
+    ...[...top.querySelectorAll('img[alt]')].map(img => img.alt)].map(text => (text || '').trim())
+    .find(text => !every.test(text));
+  const cover = (top, floats) => {
+    let found = '';
+    for (; top && !around.includes(top); top = top.parentElement) {
+      found = title(top) || found;
+      if (found && /fixed|absolute/.test(getComputedStyle(top).position)) return found;
+    }
+    return floats ? '' : found;
+  };
+  const box = el.getBoundingClientRect();
+  const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+  if (!top || el.contains(top)) return '';
+  const clear = /^rgba\(.*, 0\)$/.test(getComputedStyle(top).backgroundColor);
+  return cover(top, false) || (clear ? '' : cover(document.elementFromPoint(innerWidth / 2, innerHeight / 2), true));
+}
+"""
 
 ALLOWED_KINDS = {
     "fill": {"field"},
@@ -497,8 +534,12 @@ class Session:
     # 넘어가는 칸, 화면 속 숫자판, 옮겨 적는 페이지, 새 창) 비서가 적거나 고른 글(wrote)과 같은 값만 모델에 알린다.
     lent: bool = False
     from_vault: set[tuple[str, ...]] = field(default_factory=set)
-    # 이 세션에서 넣은 볼트 값과 그 필드. 본문에서 가리지 않는 짧은 이름과 유효기간도 사진에서는 가린다(browser_photo).
+    # 마지막으로 누른 뒤 처음 본, 누르려던 것을 덮은 창의 이름. 저절로 바뀌는 제목을 다른 실패로 세지 않는다.
+    covered_by: str | None = None
+    # 이 세션에서 넣은 볼트 값과 그 필드. 본문에서 가리지 않는 짧은 이름도 사진에서는 가린다(browser_photo).
     vault_values: list[tuple[str, str]] = field(default_factory=list, repr=False)
+    # 그 가운데 카드의 유효기간을 찾는 식(_expiry)
+    expiry: re.Pattern[str] | None = field(default=None, repr=False)
     # 칸마다 비서가 마지막에 적거나 고른 글(_bare). 여럿을 기억하면 한 칸에 차례로 적어 다른 칸의 값을 짐작해 맞힌다.
     wrote: dict[tuple[str, ...], str] = field(default_factory=dict, repr=False)
     # 비서가 켜거나 끈 칸. 사용자가 넘겨받으면 비운다.
@@ -653,13 +694,21 @@ class Session:
     def hide(self, text: str) -> str:
         for value in sorted(self.typed, key=len, reverse=True):
             text = self.typed[value].sub(TYPED, text)
-        return text
+        return text if self.expiry is None else self.expiry.sub(REDACTED, text)
 
     def hide_url(self, url: str) -> str:
         """검색 폼처럼 입력한 글이 주소에 들어가면 풀어서 가린다."""
         plain = unquote_plus(url)
         hidden = self.hide(plain)
         return url if hidden == plain else hidden
+
+
+def _expiry(filled: dict[str, str]) -> re.Pattern[str] | None:
+    """넣은 카드의 유효기간. 달과 해는 날짜에도 나와 카드에 적힌 꼴(08/27)로 이어진 것만 찾는다."""
+    month, year = filled.get("exp_month", "").strip().lstrip("0"), filled.get("exp_year", "").strip()[-2:]
+    if not month or not year:
+        return None
+    return re.compile(rf"(?<![\d/])0?{re.escape(month)}\s*/\s*(?:20)?{re.escape(year)}(?![\d/])")
 
 
 def _words(text: str) -> str:
@@ -845,11 +894,19 @@ def _in_order(elements: list[Element], waits: Callable[[Element], int]) -> list[
     return [*late, *(e for e in elements if e in shown), *(e for e in rest if e not in shown)]
 
 
-def _why_not(exc: Exception) -> str:
-    """요소를 만지지 못한 까닭. 여러 번 다시 해 보므로 마지막 까닭을 쓴다."""
+def _stuck(exc: Exception) -> str:
+    """요소를 만지지 못한 까닭(STUCK). 여러 번 다시 해 보므로 마지막 까닭을 쓴다."""
     log = str(exc)
     found = max(STUCK, key=log.rfind)
-    return f": {STUCK[found]}" if found in log else ""
+    return found if found in log else ""
+
+
+def _not_done(number: int, step: Step, stuck: str, cover: str = "") -> str:
+    """하지 못한 단계와 그 까닭. stuck 은 STUCK 의 말이고 모르면 비었다."""
+    why = f": {STUCK[stuck]}" if stuck else ""
+    if cover:
+        why += f". 앞을 가린 것은 '{cover}' (페이지에 적힌 말). 창이 겹쳐 있으면 모두 닫은 뒤에 누르세요"
+    return f"{number}번째 단계('{step.name}')를 하지 못해 멈췄습니다{why}. 버튼은 누르지 않았습니다"
 
 
 def _bare(text: str) -> str:
@@ -1654,7 +1711,7 @@ class BrowserSessions:
                 continue
             items = {item.id: item for item in await self._vault.list()} if self._vault.enabled else {}
             item = items.get(step.item_id or "")
-            if item is None or item.label != step.item_label or step.field not in item.fields:
+            if item is None or item.label != step.item_label or not can_fill(item, step.field or ""):
                 raise ToolError("item_id, item_label, field 가 vault_list 의 항목과 같아야 합니다")
             url = element.frame.url
             if not url.startswith("https://") or not is_domain_allowed(_host(url), item.domains):
@@ -1874,12 +1931,20 @@ class BrowserSessions:
                 except ToolError:
                     raise
                 except Exception as exc:
-                    raise ToolError(
-                        f"{number}번째 단계('{step.name}')를 하지 못해 멈췄습니다{_why_not(exc)}. "
-                        "버튼은 누르지 않았습니다"
-                    ) from None
+                    stuck, cover, first = _stuck(exc), "", ""
+                    if stuck == INTERCEPTED:
+                        cover = await self._cover(session, element)
+                        if session.covered_by is None:
+                            session.covered_by = cover
+                        first = session.covered_by
+                    failed = ToolError(_not_done(number, step, stuck, cover))
+                    failed.same_as = _not_done(number, step, stuck, first)
+                    raise failed from None
+            saved = (stop_was_saved := stop_saved.get()) is None or await stop_was_saved()
             if stop_wanted.get()():
                 raise ToolError(STOPPED_BEFORE)
+            if not saved:
+                raise ToolError(STOP_NOT_SAVED)
             if is_link:
                 # 페이지의 스크립트를 거치지 않고 주소로 이동한다.
                 url = urldefrag(element.href).url
@@ -1918,6 +1983,7 @@ class BrowserSessions:
                 # 누른 뒤 스스로 닫히는 창은 오류로 끝난다. 남은 창을 읽어 결과를 확인한다.
                 if not page.is_closed():
                     raise
+            session.covered_by = None
             # 결제나 삭제로 보이는 주소면 GET 이어도 찾기로 보지 않는다. 찾아보기 카드로 누른 것(looking)은 risk 에 들지 않는다.
             finds = risk is RiskLevel.LOW and not _risky_address(element.search, logged_in=bool(window.sites))
             searched = element.search if finds else ""
@@ -1965,6 +2031,15 @@ class BrowserSessions:
         if not same:
             raise ToolError("그사이 페이지가 바뀌어 실행하지 않았습니다. browser_look 으로 다시 확인하세요")
 
+    async def _cover(self, session: Session, element: Element) -> str:
+        """누르려던 것을 덮은 창의 이름. 알 수 없으면 비었다."""
+        cover = ""
+        with suppress(Exception):
+            async with asyncio.timeout(STEP_TIMEOUT_MS / 1000):
+                cover = one_line(self.hide(session, await element.handle.evaluate(COVER_JS)))
+        # 창의 이름은 페이지가 쓴 글이다. 따옴표를 닫고 지시를 이어 적지 못하게 한다.
+        return re.sub(r"['\"‘’“”＇＂´`]", "", cover)[:COVER_CHARS]
+
     async def _prepare(self, session: Session, step: Step, element: Element) -> None:
         handle = element.handle
         if step.action == "fill":
@@ -1974,15 +2049,32 @@ class BrowserSessions:
         elif step.action in ("check", "uncheck"):
             await handle.set_checked(step.action == "check", timeout=STEP_TIMEOUT_MS)
         elif step.action == "fill_vault":
+            fits = True
 
             async def write(value: str) -> None:
-                session.vault_values.append((step.field, value))
-                if element.kind == "select":
+                nonlocal fits
+                if step.field == EXPIRY:
+                    session.vault_values += zip(("exp_month", "exp_year"), value.split("/"), strict=True)
+                else:
+                    session.vault_values.append((step.field, value))
+                session.expiry = _expiry(dict(session.vault_values))
+                if step.field in CARD_FIELDS:
+                    try:
+                        await write_card(handle, step.field, value, STEP_TIMEOUT_MS)
+                    except DoesNotFit:
+                        fits = False
+                        raise
+                elif element.kind == "select":
                     await handle.select_option(value, timeout=STEP_TIMEOUT_MS)
                 else:
                     await handle.fill(value, timeout=STEP_TIMEOUT_MS)
 
-            await self._vault.inject(step.item_id, step.field, url=element.frame.url, write=write)
+            try:
+                await self._vault.inject(step.item_id, step.field, url=element.frame.url, write=write)
+            except RuntimeError:
+                if fits:
+                    raise
+                raise ToolError(CARD_DOES_NOT_FIT.format(step.name)) from None
         elif step.action == "click" and element.kind != "link":
             await handle.click(trial=True, timeout=STEP_TIMEOUT_MS)
 
@@ -2001,7 +2093,11 @@ class BrowserSessions:
                 "text": {"type": "string", "description": "fill 은 넣을 글, select 는 고를 선택지"},
                 "item_id": {"type": "string", "description": "fill_vault: 볼트 항목 id"},
                 "item_label": {"type": "string", "description": "fill_vault: 볼트 항목 이름"},
-                "field": {"type": "string", "description": "fill_vault: 볼트 필드 이름"},
+                "field": {
+                    "type": "string",
+                    "description": "fill_vault: 볼트 필드 이름. 카드의 달과 해를 한 칸에 적는 곳은 expiry. "
+                    "카드 번호가 여러 칸으로 나뉘어 있으면 첫 칸에만 넣는다. 나머지 칸은 저절로 채운다",
+                },
             },
             "required": ["action", "ref", "name"],
         }

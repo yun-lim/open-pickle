@@ -75,6 +75,23 @@ class LoginCardsTest {
     }
 
     @Test
+    fun `결제 카드가 끝나면 로그인이라고 하지 않는다`() {
+        fun pay(status: String, fill: Boolean = false) = card(status = status, logIn = fill).replace("{\"id\"", "{\"kind\":\"card\",\"id\"")
+        for (end in listOf(pay("saved", fill = true), pay("saved"), pay("direct"), pay("canceled"), pay("expired"))) {
+            event(pay("waiting"))
+            assertTrue(logins.waiting.single().isCard)
+            event(end)
+        }
+        assertEquals(
+            listOf(
+                "볼트에 저장했습니다. 비서가 칸에 넣습니다.", "볼트에 저장했습니다. 비서가 이어서 합니다.",
+                "직접 적을 화면을 준비하고 있습니다.", "카드를 저장하지 않기로 했습니다.", "카드를 적을 시간이 지났습니다.",
+            ),
+            told,
+        )
+    }
+
+    @Test
     fun `알림에서 열면 목록에서 찾아 열고 끝난 카드면 그렇게 알린다`() = runTest {
         logins.open("lgn_1")
         answer = { 200 to """{"items":[${card()}]}""" }

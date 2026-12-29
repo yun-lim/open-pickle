@@ -240,8 +240,17 @@ async def execute_approved(
                 content = await tool.handler(tool.known(approval.arguments))
         except ToolError as exc:
             unsure = isinstance(exc, ToolUnsure)
-            await store.finish_execution(approval_id, "unknown" if unsure else "failed")
-            return ToolOutcome(name, False, str(exc), approval_id, changed=changes and unsure, looks_around=looks)
+            try:
+                await store.finish_execution(approval_id, "unknown" if unsure else "failed")
+            except Exception:
+                if unsure:
+                    raise
+                # 하지 않은 것은 확실하므로, 적지 못했어도 이미 됐을 수 있다고 알리지 않는다.
+                logger.exception("could not record that it was not done: %s", name)
+            return ToolOutcome(
+                name, False, str(exc), approval_id,
+                changed=changes and unsure, looks_around=looks, same_as=exc.same_as,
+            )
         await store.finish_execution(approval_id, "succeeded")
         return ToolOutcome(name, True, content, approval_id, changed=changes, looks_around=looks)
     except Exception as exc:
