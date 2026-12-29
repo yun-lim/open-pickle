@@ -136,6 +136,98 @@ async def test_the_card_goes_into_fields_of_every_shape(desk, pay, asks, names, 
     assert await written(desk) == expected
 
 
+FOUR = "".join(f'<input maxlength="4" aria-label="번호{n}">' for n in range(1, 5)) + \
+    '<input maxlength="4" aria-label="MMYY"><input maxlength="3" aria-label="CVC">'
+APART = "4539148803436467"
+WHOLE = ["4539", "1488", "0343", "6467"]
+
+
+async def saved(desk, number=APART):  # noqa: F811
+    """볼트의 카드로 이 칸들에 번호를 넣는 단계들을 만든다."""
+    fields = {"number": number, "exp_month": "08", "exp_year": "2039"}
+    item = await desk.vault.add(VaultItemCreate(kind="card", label="내 카드", domains=["shop.example"], fields=fields))
+    more = {"item_id": item.id, "item_label": item.label}
+    return lambda *names, field="number": [("fill_vault", name, {**more, "field": field}) for name in names]
+
+
+@needs_chromium
+async def test_a_number_written_box_by_box_is_whole(desk, pay):  # noqa: F811
+    """모델이 나뉜 번호 칸마다 한 단계씩 적어도, 한 칸씩 따로 넣어도 번호가 온전하다."""
+    pay.asks = f"<form>{FOUR}</form>"
+    await desk.call("browser_visit", url=f"{pay.url}/pay")
+    boxes = [{"action": "fill_vault", "ref": desk.ref(f"번호{n}"), "name": f"번호{n}", "field": "number"} for n in range(1, 5)]
+    running, card = await desk.ask("browser_ask_card", steps=[*boxes, *fills(desk, expiry="MMYY")])
+    await desk.logins.save(card.id, s.LoginValues(**{**CARD, "number": APART}, log_in=True))
+    page = json.loads(await running)
+    assert page["card"] == browser_login.CARD_FILLED and await written(desk) == [*WHOLE, "0839", ""]
+    assert not any(part in json.dumps(page) for part in WHOLE)
+
+    await desk.call("browser_visit", url=f"{pay.url}/pay")
+    more = {"item_id": page["item_id"], "item_label": page["item_label"], "field": "number"}
+    for n in range(1, 5):
+        await desk.act(("fill_vault", f"번호{n}", more))
+        assert await written(desk) == [*WHOLE, "", ""]
+
+
+@needs_chromium
+@pytest.mark.parametrize(
+    ("asks", "names", "left"),
+    [
+        # 첫 칸을 건너뛰면 유효기간 칸까지 번호로 채우게 된다.
+        (FOUR, ["번호2"], [""] * 6),
+        ('<input maxlength="4" aria-label="번호">', ["번호"], [""]),
+        # 글자 수를 적지 않고 스크립트로 자르는 칸
+        ('<input aria-label="번호" oninput="this.value = this.value.slice(0, 4)">', ["번호"], ["4539"]),
+        ('<input aria-label="번호"><input aria-label="뒷번호">', ["번호", "뒷번호"], [APART, ""]),
+    ],
+    ids=["second", "short", "cut", "twice"],
+)
+async def test_a_number_that_would_be_wrong_is_not_called_filled(desk, pay, asks, names, left):  # noqa: F811
+    pay.asks = f"<form>{asks}</form>"
+    await desk.call("browser_visit", url=f"{pay.url}/pay")
+    steps = await saved(desk)
+    with pytest.raises(ToolError, match="온전히 들어가지 않아") as told:
+        await desk.act(*steps(*names))
+    assert "browser_ask_user" in str(told.value) and "4539" not in str(told.value)
+    assert await written(desk) == left
+
+
+@needs_chromium
+async def test_the_boxes_before_the_number_are_left_alone(desk, pay):  # noqa: F811
+    """번호 칸 앞에 네 자리 전화번호 칸이 있어도 번호의 첫 칸부터 적고, 15자리 카드는 4-6-5 로 나눈다."""
+    pay.asks = f'<form><input maxlength="4" aria-label="전화">{FOUR}</form>'
+    await desk.call("browser_visit", url=f"{pay.url}/pay")
+    await desk.act(("fill", "전화", {"text": "1234"}), *(await saved(desk))("번호1"))
+    assert await written(desk) == ["1234", *WHOLE, "", ""]
+    pay.asks = "<form>" + "".join(f'<input maxlength="{size}" aria-label="번호{size}">' for size in (4, 6, 5)) + "</form>"
+    await desk.call("browser_visit", url=f"{pay.url}/pay")
+    await desk.act(*(await saved(desk, "378282246310005"))("번호4", "번호6", "번호5"))
+    assert await written(desk) == ["3782", "822463", "10005"]
+
+
+@needs_chromium
+async def test_a_number_shown_in_pieces_is_hidden(desk, pay):  # noqa: F811
+    """번호를 네 자리씩 다른 줄이나 표의 칸에 다시 보여 주는 화면에서도 모델에 번호를 남기지 않는다."""
+    pay.asks = f"<form>{FOUR}</form>"
+    await desk.call("browser_visit", url=f"{pay.url}/pay")
+    await desk.act(*(await saved(desk))("번호1"))
+    session = desk.sessions._sessions["conv_test"]
+    rows = "".join(f"<tr><th>{n}번째 네 자리</th><td>{part}</td></tr>" for n, part in enumerate(WHOLE, 1))
+    for shown in (
+        "".join(f"<p>{part}</p>" for part in WHOLE),
+        "<div>" + "</div><div>".join(WHOLE) + "</div>",
+        "<table><tr><td>" + "</td><td>".join(WHOLE) + "</td></tr></table>",
+        f"<table>{rows}</table>",
+        "".join(f"<button>{part}</button>" for part in WHOLE),
+        " / ".join(WHOLE),
+    ):
+        await session.page.evaluate("html => document.body.innerHTML = html + '<p>주문 1488번, 끝자리 6467</p>'", shown)
+        # 툴 결과는 저장하거나 모델에 보내기 전에 가린다(run_agent).
+        seen = desk.vault.redact(json.dumps(await desk.call("browser_look"), ensure_ascii=False))
+        assert REDACTED in seen and "4539" not in seen and "0343" not in seen, seen
+        assert "주문 1488번, 끝자리 6467" in seen
+
+
 @needs_chromium
 async def test_a_field_that_does_not_take_the_card_is_told(desk, pay):  # noqa: F811
     pay.asks = PAY.replace("2039년", "없음")

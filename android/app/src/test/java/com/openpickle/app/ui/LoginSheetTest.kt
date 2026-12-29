@@ -1,17 +1,9 @@
 package com.openpickle.app.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.ComponentName
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.layout.Column
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.platform.LocalTextToolbar
-import androidx.compose.ui.platform.TextToolbar
-import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
@@ -76,11 +68,10 @@ class LoginSheetTest {
 
     private val sent = CopyOnWriteArrayList<String>()
     private var reply = "{}"
-    private var code = 200
     private val http = OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request()
         sent += "${request.url.pathSegments.last()} " + Buffer().also { request.body!!.writeTo(it) }.readUtf8()
-        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
+        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
             .body(reply.toResponseBody()).build()
     }.build()
     private val expires = Instant.now().plusSeconds(600).toString()
@@ -129,69 +120,6 @@ class LoginSheetTest {
             Json.parseToJsonElement("""{"username":"fixture-user","password":"fixture-password","log_in":true}"""),
             Json.parseToJsonElement(body),
         )
-    }
-
-    @Test
-    fun `인증 앱 설정 키를 적으면 코드도 넣는다고 알리고 함께 저장한다`() {
-        open(login)
-        val also = "이어서 인증번호를 물으면 이 키로 만든 인증 앱 코드도 넣습니다"
-        compose.onNode(hasText("중요한 계정은 적지 않는 편이 좋습니다", substring = true)).assertExists()
-        compose.onAllNodesWithText(also, substring = true).assertCountEquals(0)
-        field("아이디 또는 이메일").performTextInput("fixture-user")
-        field("비밀번호").performTextInput("fixture-password")
-        field("인증 앱 설정 키 (선택)").performTextInput(" FIXTUREKEY ")
-        compose.onAllNodesWithText("FIXTUREKEY", substring = true).assertCountEquals(0)
-        compose.onNodeWithText("'저장하고 로그인'을 누르면 저장한 뒤 바로 ${login.action}. $also").assertExists()
-        button("저장하고 로그인").press()
-        waitForSent()
-        assertEquals(
-            Json.parseToJsonElement("""{"username":"fixture-user","password":"fixture-password","totp":"FIXTUREKEY","log_in":true}"""),
-            Json.parseToJsonElement(sent.first().substringAfter(" ")),
-        )
-    }
-
-    @Test
-    fun `저장해 둔 키로 넣는다고 서버가 적었으면 다시 적지 않는다`() {
-        val action = "${login.action}. 이어서 인증번호를 물으면 저장해 둔 키로 만든 인증 앱 코드도 넣습니다"
-        open(login.copy(itemLabel = "naver.com", action = action))
-        field("인증 앱 설정 키 (선택)").performTextInput("FIXTUREKEY")
-        compose.onNodeWithText("'저장하고 로그인'을 누르면 저장한 뒤 바로 $action").assertExists()
-    }
-
-    @Test
-    fun `인증 앱 설정 키 칸에만 붙여넣을 수 있고 복사는 어디서도 못한다`() {
-        val menus = mutableListOf<List<Boolean>>()
-        val system = object : TextToolbar {
-            override val status = TextToolbarStatus.Hidden
-            override fun hide() = Unit
-            override fun showMenu(
-                rect: Rect, onCopyRequested: (() -> Unit)?, onPasteRequested: (() -> Unit)?,
-                onCutRequested: (() -> Unit)?, onSelectAllRequested: (() -> Unit)?,
-            ) {
-                menus += listOf(onCopyRequested, onPasteRequested, onCutRequested).map { it != null }
-            }
-        }
-        compose.setContent {
-            OpenPickleTheme {
-                CompositionLocalProvider(LocalTextToolbar provides system) {
-                    WithoutClipboard {
-                        Column {
-                            TotpKeyField("fixture", {}, enabled = true)
-                            SheetField("fixture", {}, "비밀번호")
-                        }
-                    }
-                }
-            }
-        }
-        RuntimeEnvironment.getApplication().getSystemService(ClipboardManager::class.java)
-            .setPrimaryClip(ClipData.newPlainText("", "fixture"))
-        for (label in listOf("비밀번호", "인증 앱 설정 키 (선택)")) {
-            field(label).performSemanticsAction(SemanticsActions.OnLongClick)
-            compose.waitForIdle()
-            if (label == "비밀번호") assertTrue(menus.isEmpty())
-        }
-        assertTrue(menus.isNotEmpty())
-        assertEquals(setOf(listOf(false, true, false)), menus.toSet())
     }
 
     @Test
@@ -330,40 +258,5 @@ class LoginSheetTest {
         button("볼트에 저장").press()
         compose.waitUntil(5_000) { compose.onAllNodesWithText("볼트에 저장했습니다.").fetchSemanticsNodes().isNotEmpty() }
         assertEquals("""vlt_1 {"fields":{"password":"fixture-new"}}""", sent.single())
-    }
-
-    @Test
-    fun `저장해 둔 인증 앱 설정 키만 지울 수 있다`() {
-        reply = """{"id":"vlt_1","kind":"login"}"""
-        val item = VaultItem("vlt_1", "login", "cgv-main", listOf("cgv.co.kr"), hasKey = true)
-        compose.setContent {
-            OpenPickleTheme { VaultInputDialog(VaultInputClient("https://example.test", "fixture-only", http), item) {} }
-        }
-        field("인증 앱 설정 키").performTextInput("FIXTUREKEY")
-        button("저장해 둔 설정 키 지우기").press()
-        compose.onNodeWithText("저장하면 인증 앱 설정 키를 지웁니다. 그 뒤로는 인증번호를 직접 넣습니다.").assertExists()
-        button("설정 키를 지우지 않기").press()
-        button("저장해 둔 설정 키 지우기").press()
-        button("볼트에 저장").press()
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("볼트에 저장했습니다.").fetchSemanticsNodes().isNotEmpty() }
-        assertEquals("""vlt_1 {"fields":{},"remove":["totp"]}""", sent.single())
-        compose.onAllNodesWithText("저장해 둔 설정 키 지우기").assertCountEquals(0)
-    }
-
-    @Test
-    fun `읽을 수 없는 설정 키면 까닭을 알린다`() {
-        code = 422
-        reply = """{"error":{"code":"validation_error","details":{"errors":[{"type":"totp_key","loc":["body"],"msg":"fixture"}]}}}"""
-        val item = VaultItem("vlt_1", "login", "cgv-main", listOf("cgv.co.kr"))
-        compose.setContent {
-            OpenPickleTheme { VaultInputDialog(VaultInputClient("https://example.test", "fixture-only", http), item) {} }
-        }
-        compose.onAllNodesWithText("저장해 둔 설정 키 지우기").assertCountEquals(0)
-        field("인증 앱 설정 키").performTextInput("123456")
-        button("볼트에 저장").press()
-        compose.waitUntil(5_000) {
-            compose.onAllNodesWithText("인증 앱 설정 키로 읽을 수 없어", substring = true).fetchSemanticsNodes().isNotEmpty()
-        }
-        button("볼트에 저장").assertIsEnabled()
     }
 }

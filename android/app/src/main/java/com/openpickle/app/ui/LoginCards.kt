@@ -14,6 +14,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
@@ -27,6 +28,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -44,7 +46,6 @@ import com.openpickle.app.data.LoginEventData
 import com.openpickle.app.data.LoginReply
 import com.openpickle.app.data.LoginRequest
 import com.openpickle.app.data.RuntimeJson
-import com.openpickle.app.data.TOTP
 import com.openpickle.app.data.VaultItemKind
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
 import java.io.IOException
@@ -154,9 +155,8 @@ internal class LoginCards(
     }
 
     /** 스스로 다시 보내지 않는다. 끝나지 않았으면 그 까닭을 돌려준다. */
-    suspend fun save(
-        login: LoginRequest, username: String, password: String, logIn: Boolean, site: String? = null, key: String = "",
-    ): String? = saving(login) { client.save(login.id, username, password, logIn, site, key) }
+    suspend fun save(login: LoginRequest, username: String, password: String, logIn: Boolean, site: String? = null): String? =
+        saving(login) { client.save(login.id, username, password, logIn, site) }
 
     /** 결제 카드의 값([fields])을 저장한다. [fill] 이면 비서가 칸에도 넣는다. */
     suspend fun saveCard(login: LoginRequest, fields: Map<String, String>, fill: Boolean): String? =
@@ -342,19 +342,13 @@ private fun LoginInput(login: LoginRequest, logins: LoginCards) {
     var site by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var key by remember { mutableStateOf("") }
     val fixing = login.itemLabel != null
     SaveSheet(
         login, logins,
         words = LOGIN_WORDS,
-        unsaved = site.isNotEmpty() || username.isNotEmpty() || password.isNotEmpty() || key.isNotEmpty(),
+        unsaved = site.isNotEmpty() || username.isNotEmpty() || password.isNotEmpty(),
         filled = password.isNotEmpty() && (fixing || username.isNotBlank()) && (login.site != null || site.isNotBlank()),
-        save = { logIn ->
-            logins.save(login, username.trim(), password, logIn, site.trim().takeIf { login.site == null }, key.trim())
-        },
-        // 저장해 둔 키가 있으면 서버가 이미 적었다.
-        also = "이어서 인증번호를 물으면 이 키로 만든 인증 앱 코드도 넣습니다"
-            .takeIf { key.isNotBlank() && login.action?.contains(TOTP.used) == false },
+        save = { logIn -> logins.save(login, username.trim(), password, logIn, site.trim().takeIf { login.site == null }) },
     ) { open ->
         if (login.site == null) {
             SheetField(
@@ -372,7 +366,6 @@ private fun LoginInput(login: LoginRequest, logins: LoginCards) {
             hint = if (fixing) "비워 두면 저장해 둔 아이디를 그대로 씁니다" else null,
         )
         SecretField(password, { password = it }, "비밀번호", open)
-        TotpKeyField(key, { key = it }, open)
     }
 }
 
@@ -452,7 +445,7 @@ private fun SecretField(
     keyboardOptions = KeyboardOptions(keyboardType = keyboard, autoCorrectEnabled = false),
 )
 
-/** 로그인과 결제 카드가 함께 쓰는 시트. [save] 는 끝나지 않았으면 그 까닭을 돌려준다. [also] 는 바로 할 일에 이어지는 일이다. */
+/** 로그인과 결제 카드가 함께 쓰는 시트. [save] 는 끝나지 않았으면 그 까닭을 돌려준다. */
 @Composable
 private fun SaveSheet(
     login: LoginRequest,
@@ -461,7 +454,6 @@ private fun SaveSheet(
     unsaved: Boolean,
     filled: Boolean,
     save: suspend (now: Boolean) -> String?,
-    also: String? = null,
     fields: @Composable (open: Boolean) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -496,7 +488,7 @@ private fun SaveSheet(
         },
     ) {
         // 시트는 창이 따로라 입력 칸이 있는 곳에서 복사와 붙여넣기를 막는다.
-        WithoutClipboard {
+        CompositionLocalProvider(LocalTextToolbar provides noVaultTextToolbar) {
             Column {
                 SecureCaption()
                 SheetTitle(if (login.itemLabel != null) words.fix else words.title, Modifier.padding(top = 4.dp))
@@ -517,7 +509,7 @@ private fun SaveSheet(
                 Column(Modifier.padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
                     fields(open)
                     Text(
-                        login.action?.let { "${words.pressing} 누르면 저장한 뒤 바로 $it${also?.let { ". $it" }.orEmpty()}" }
+                        login.action?.let { "${words.pressing} 누르면 저장한 뒤 바로 $it" }
                             ?: "저장만 합니다. 칸에 넣기 전에 승인 카드로 다시 묻습니다.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

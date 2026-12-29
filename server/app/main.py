@@ -4562,9 +4562,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def update_vault_item(
         item_id: str, body: s.VaultItemUpdate, rt: RuntimeDep, _: AuthDep = None
     ) -> s.VaultItem:
-        """적은 필드만 바꾸거나 지운다. 이름과 도메인은 바꿀 수 없다."""
+        """적은 필드만 바꾼다. 이름과 도메인은 바꿀 수 없다."""
         try:
-            item = await rt.vault.update(item_id, body.fields, body.remove)
+            item = await rt.vault.update(item_id, body.fields)
         except ToolError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
         if item is None:
