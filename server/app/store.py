@@ -32,6 +32,31 @@ def new_id(prefix: str) -> str:
     return f"{prefix}_{uuid4().hex[:16]}"
 
 
+def rule_action(before: s.Rule | None, after: s.Rule | None) -> str:
+    """규칙 하나를 바꾼 것의 감사 로그 이름."""
+    if after is None:
+        return "rule.deleted"
+    return "rule.updated" if before is not None else "rule.created"
+
+
+# 대화에 남은 말과 답을 더는 따르지 말라고 알릴 규칙의 수
+MAX_ENDED_RULES = 10
+
+
+def with_ended(
+    ended: list[s.Rule], before: dict[str, s.Rule | None], changes: dict[str, s.Rule | None]
+) -> list[s.Rule]:
+    """ended 에 changes 로 더는 지키지 않게 된 규칙을 더하고, 다시 지키게 된 것을 뺀다. updated_at 은 그만 지키게 된 때이다."""
+    kept = {rule.instruction for rule in changes.values() if rule is not None and rule.enabled}
+    gone = [
+        rule.model_copy(update={"said": "", "enabled": False, "updated_at": utcnow()})
+        for rule in before.values()
+        if rule is not None and rule.enabled and rule.instruction not in kept
+    ]
+    known = kept | {rule.instruction for rule in gone}
+    return [*gone, *(rule for rule in ended if rule.instruction not in known)][:MAX_ENDED_RULES]
+
+
 # 대화 목록 제목은 첫 사용자 메시지를 한 줄로 줄여 이 길이까지만 쓴다.
 CONVERSATION_TITLE_MAX_CHARS = 60
 
@@ -519,6 +544,26 @@ class Store(Protocol):
         """content 를 주면 저장된 글이 그것과 같을 때만 지운다. 확인과 삭제는 한 번에 한다."""
         ...
 
+    # --- 답하는 방식의 규칙 ---
+
+    async def list_rules(self) -> list[s.Rule]:
+        """켠 것과 끈 것 모두. 최근에 저장하거나 바꾼 것부터 돌려준다."""
+        ...
+
+    async def change_rules(
+        self, changes: dict[str, s.Rule | None], *, actor: str = "user"
+    ) -> None:
+        """규칙 id 마다 새 모습으로 바꾸고, None 이면 지운다. 되돌릴 수 있게 바꾸기 전 모습을 남긴다."""
+        ...
+
+    async def rules_before(self) -> dict[str, s.Rule | None]:
+        """마지막 change_rules 가 바꾸기 전의 모습. 그대로 change_rules 에 넣으면 되돌아간다."""
+        ...
+
+    async def ended_rules(self) -> list[s.Rule]:
+        """끄거나 지우거나 고쳐서 더는 지키지 않는 규칙의 글. 최근 것부터이고 updated_at 은 그만 지키게 된 때이다."""
+        ...
+
     async def search_messages(
         self, terms: list[str], *, exclude_id: str | None = None, limit: int = 8
     ) -> list[s.ChatMessage]:
@@ -645,6 +690,9 @@ class InMemoryStore:
         self.vault: dict[str, VaultRecord] = {}
         self.connections: dict[str, ConnectionRecord] = {}
         self.memories: dict[str, s.Memory] = {}
+        self.rules: dict[str, s.Rule] = {}
+        self.rule_undo: dict[str, s.Rule | None] = {}
+        self.rules_over: list[s.Rule] = []
         self.improvements: dict[str, Improvement] = {}
         self.files: dict[str, FileRecord] = {}
 
@@ -827,6 +875,28 @@ class InMemoryStore:
         del self.memories[memory_id]
         self._audit(actor, "memory.deleted", memory_id, {})
         return True
+
+    # --- 답하는 방식의 규칙 ---
+
+    async def list_rules(self) -> list[s.Rule]:
+        return sorted(self.rules.values(), key=lambda r: (r.updated_at, r.id), reverse=True)
+
+    async def change_rules(
+        self, changes: dict[str, s.Rule | None], *, actor: str = "user"
+    ) -> None:
+        self.rule_undo = {rule_id: self.rules.get(rule_id) for rule_id in changes}
+        self.rules_over = with_ended(self.rules_over, self.rule_undo, changes)
+        for rule_id, rule in changes.items():
+            self.rules.pop(rule_id, None)
+            if rule is not None:
+                self.rules[rule_id] = rule
+            self._audit(actor, rule_action(self.rule_undo[rule_id], rule), rule_id, {})
+
+    async def rules_before(self) -> dict[str, s.Rule | None]:
+        return dict(self.rule_undo)
+
+    async def ended_rules(self) -> list[s.Rule]:
+        return list(self.rules_over)
 
     async def search_messages(
         self, terms: list[str], *, exclude_id: str | None = None, limit: int = 8
@@ -1020,6 +1090,13 @@ class InMemoryStore:
                 files_deleted += 1
         for key in [key for key in self.chat_requests if key[0] == conversation_id]:
             del self.chat_requests[key]
+        # 규칙은 남기고 옮겨 적은 사용자의 말만 지운다.
+        if any(rule and rule.message_id in message_ids for rule in self.rule_undo.values()):
+            self.rule_undo = {}
+        self.rules_over = [r for r in self.rules_over if r.message_id not in message_ids]
+        for rule in list(self.rules.values()):
+            if rule.message_id in message_ids:
+                self.rules[rule.id] = rule.model_copy(update={"said": "", "message_id": None})
         self.notes.pop(conversation_id, None)
         task_ids = {t.id for t in self.tasks.values() if t.conversation_id == conversation_id}
         for task in self.tasks.values():

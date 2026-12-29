@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 import pytest
 
@@ -11,7 +12,7 @@ from app.answer_check import NOT_RUN
 from app.resume import STOP_ASKED
 from app.schemas import RiskLevel
 from app.store import MAIN_CONVERSATION_ID
-from app.tools.registry import ToolError, ToolUnsure
+from app.tools.registry import ToolError, ToolUnsure, stop_wanted
 from app.turns import ADD_TO_ANSWER, says_stop
 
 from .conftest import TOKEN
@@ -418,6 +419,35 @@ def test_nothing_new_is_started_while_stopping(talk, monkeypatch):  # noqa: F811
     assert (added, last_said(client)) == ([], SENT)
 
 
+@pytest.mark.parametrize("saved", [True, False])
+def test_nothing_new_is_started_while_the_stop_is_being_saved(talk, monkeypatch, saved):  # noqa: F811
+    """멈추라고 한 것이 저장되기 전에 하던 일이 끝나도 다음 일은 하지 않는다. 저장하지 못했으면 이어서 한다."""
+    client, _, _ = talk([calling("slow", "add"), text_reply("끝")], [text_reply("끝")])
+    added = counting(client, "add", changes=True)
+    first, release = running(client)
+    store, saving, gate = client.app.state.runtime.store, [], client.portal.call(asyncio.Event)
+    add_audit = store.add_audit
+
+    async def slowly(actor, action, *args, **more):
+        if action == STOP_ASKED:
+            saving.append(action)
+            await gate.wait()
+            if not saved:
+                raise RuntimeError("저장소가 답하지 않는다")
+        return await add_audit(actor, action, *args, **more)
+
+    monkeypatch.setattr(store, "add_audit", slowly)
+    monkeypatch.setattr(main, "STOP_WAIT_SECONDS", 0.05)
+    stop(client, first["task_id"])
+    until(lambda: saving)
+    release()
+    time.sleep(0.5)
+    assert added == []
+    client.portal.call(_release, gate)
+    wait_for_task(client, first["task_id"], "canceled" if saved else "completed")
+    assert len(added) == (0 if saved else 1)
+
+
 def test_an_approved_action_that_did_not_begin_before_the_stop_is_not_done(talk, monkeypatch):  # noqa: F811
     monkeypatch.setattr(main, "STOP_WAIT_SECONDS", 0.05)
     client, _, _ = talk([tool_reply("mail"), text_reply("보냈습니다")], [text_reply("끝")])
@@ -668,6 +698,41 @@ def test_a_job_approved_while_the_stop_closes_its_card_goes_on(assistant, monkey
     assert cancel(client, task["id"]).status_code == 409
     wait_for_job(client, "completed")
     assert len(sent) == 1
+
+
+def add_waiting(client, name):
+    """멈추라고 할 때까지 답을 기다리는 툴."""
+    began = []
+
+    async def wait(arguments):
+        began.append(arguments)
+        while not stop_wanted.get()():
+            await asyncio.sleep(0.01)
+        raise ToolUnsure("답이 오지 않음")
+
+    add_tool(client, name, wait, RiskLevel.HIGH)
+    return began
+
+
+def test_an_action_waiting_for_an_answer_hears_the_stop(talk):  # noqa: F811
+    client, _, _ = talk([tool_reply("press"), Thinking()], [text_reply("끝")])
+    began = add_waiting(client, "press")
+    first = say(client, "주문해 줘")
+    decide(client, wait_for_task(client, first["task_id"], "waiting_approval")["approval_id"], "approve")
+    until(lambda: began)
+    assert stop(client, first["task_id"])["status"] == "canceled"
+    assert last_said(client) == "멈췄습니다. 됐는지 확인하지 못한 일: press."
+
+
+def test_an_action_of_a_job_hears_the_stop(assistant):  # noqa: F811
+    client, _, _ = assistant([START, text_reply("시작했어요")], [tool_reply("press"), text_reply("끝")])
+    began = add_waiting(client, "press")
+    ask(client)
+    (job,) = wait_for_job(client, "waiting_approval")
+    decide(client, job["approval_id"], "approve")
+    until(lambda: began)
+    assert stop(client, job["id"])["status"] == "canceled"
+    assert last_said(client).endswith("됐는지 확인하지 못한 일: press.")
 
 
 def test_a_job_starts_nothing_new_while_stopping(assistant, monkeypatch):  # noqa: F811

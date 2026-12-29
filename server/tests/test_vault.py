@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import traceback
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from pydantic import ValidationError
@@ -323,3 +324,65 @@ def test_malformed_key_is_rejected_without_showing_it():
         Settings(_env_file=None, vault_key="short-key")
     assert "short-key" not in str(caught.value)
     assert KEY not in repr(Settings(_env_file=None, vault_key=KEY))
+
+
+USES = "/api/v1/vault/uses"
+
+
+def uses(client):
+    return [(x["label"], x["host"], x["fields"]) for x in client.get(USES).json()["items"]]
+
+
+def test_uses_tell_where_each_item_was_typed(client, monkeypatch):
+    shop = "https://pay.shop.example/"
+    naver = add(client)
+    number = {"number": "4111222233334444", "exp_month": "07", "exp_year": "2031"}
+    card = add(client, kind="card", label="신한 카드", domains=["shop.example"], fields=number)
+    assert uses(client) == []
+    before = datetime.now(UTC)
+    inject(client, naver["id"], "username")
+    inject(client, naver["id"])
+    inject(client, naver["id"], url="https://mail.naver.com/")
+    inject(client, card["id"], "number", shop)
+    inject(client, card["id"], "number", shop)
+    assert uses(client) == [
+        ("신한 카드", "pay.shop.example", ["number"]),
+        ("네이버", "mail.naver.com", ["password"]),
+        ("네이버", "nid.naver.com", ["username", "password"]),
+    ]
+    listed = client.get(USES)
+    assert before <= datetime.fromisoformat(listed.json()["items"][0]["used_at"]) <= datetime.now(UTC)
+    for value in (PASSWORD, json.dumps(PASSWORD)[1:-1], "kim-user", "4111222233334444"):
+        assert value not in listed.text
+    monkeypatch.setattr("app.vault.SAME_USE", timedelta(0))
+    assert len(uses(client)) == 5, "사이를 두고 넣었으면 따로 쓴 것이다"
+
+
+def test_an_expiry_typed_into_one_box_is_shown_as_its_two_fields(client):
+    number = {"number": "4111222233334444", "exp_month": "07", "exp_year": "2031"}
+    card = add(client, kind="card", label="신한 카드", domains=["shop.example"], fields=number)
+    for field in ("number", "expiry"):
+        inject(client, card["id"], field, "https://pay.shop.example/")
+    assert uses(client) == [("신한 카드", "pay.shop.example", ["number", "exp_month", "exp_year"])]
+
+
+def test_uses_keep_a_deleted_item_and_stop_at_the_limit(client, monkeypatch):
+    item = add(client)
+    inject(client, item["id"])
+    inject(client, item["id"], url="https://mail.naver.com/")
+    client.delete(f"{URL}/{item['id']}")
+    assert uses(client) == [(None, "mail.naver.com", ["password"]), (None, "nid.naver.com", ["password"])]
+    monkeypatch.setattr("app.vault.USES_LIMIT", 1)
+    assert uses(client) == [(None, "mail.naver.com", ["password"])]
+
+
+def test_a_value_that_was_refused_is_not_a_use(client):
+    item = add(client)
+    with pytest.raises(ToolError):
+        inject(client, item["id"], url="https://naver.com.evil.example/")
+    assert uses(client) == []
+
+
+def test_uses_need_the_token_and_the_key(client, make_client):
+    assert client.get(USES, headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert make_client().get(USES).status_code == 503

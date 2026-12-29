@@ -36,10 +36,14 @@ tags:
     description: 암호화 볼트
   - name: memory
     description: 장기 기억 (모든 대화에 반영되는 사용자의 사실과 선호)
+  - name: rules
+    description: 답하는 방식의 규칙 ("앞으로 이렇게 해". 다음 답부터 모든 답에서 지킨다)
   - name: improvements
     description: 앱을 고쳐 달라는 요청의 상태를 받는 쪽이 알리기
   - name: browser
     description: 비서가 넘긴 브라우저 화면을 사용자가 직접 만지기
+  - name: phone
+    description: 앱이 폰의 연락처와 캘린더에서 찾아 돌려주기
   - name: connectors
     description: 외부 서비스 연결 (Google 캘린더, Gmail, 할 일)
   - name: approvals
@@ -965,13 +969,39 @@ paths:
         '503':
           $ref: '#/components/responses/VaultDisabled'
 
+  /api/v1/vault/uses:
+    get:
+      tags: [vault]
+      operationId: listVaultUses
+      summary: 볼트 항목을 쓴 기록 (값은 포함하지 않음)
+      description: |
+        비서가 어느 항목을 언제 어느 사이트에 넣었는지를 최근 100번까지, 최근 것부터 돌려줍니다. 같은 항목을 같은 호스트에
+        1분 안에 이어서 넣은 칸은 한 번으로 묶습니다. 칸에 넣기 직전에 남기는 기록이라, 넣다가 실패한 것도 들어 있습니다.
+      responses:
+        '200':
+          description: 쓴 기록
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/VaultUse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/VaultDisabled'
+
   /api/v1/vault/logins:
     get:
       tags: [vault]
       operationId: listLoginRequests
-      summary: 사용자를 기다리는 로그인 카드 (앱을 다시 열었을 때)
+      summary: 사용자를 기다리는 로그인과 결제 카드 저장 카드 (앱을 다시 열었을 때)
       description: |
-        로그인할 사이트가 볼트에 없으면 비서가 카드를 띄우고 10분까지 기다립니다. 카드의 사이트는 서버가 지금 연 페이지의
+        로그인할 사이트나 결제할 카드가 볼트에 없으면 비서가 카드를 띄우고 10분까지 기다립니다. 어느 쪽인지는 `kind` 에 있습니다. 카드의 사이트는 서버가 지금 연 페이지의
         주소로 정하고, 요청으로 바꿀 수 없습니다. 이야기하던 사이트 없이 띄운 카드만 `site` 가 비어 있고 사용자가 적습니다. 카드가 뜨면 `vault.login.requested`, 끝나면 `vault.login.updated` 가 옵니다.
         상태는 서버 메모리에만 있습니다. 이 경로들의 응답은 모두 `Cache-Control: no-store` 입니다.
       responses:
@@ -994,8 +1024,8 @@ paths:
     post:
       tags: [vault]
       operationId: saveLogin
-      summary: 카드의 사이트에 쓸 로그인을 볼트에 저장
-      description: 값은 볼트에만 남습니다. 답을 잃고 다시 보내도 한 번만 저장합니다.
+      summary: 카드의 사이트에 쓸 로그인이나 결제 카드를 볼트에 저장
+      description: 값은 볼트에만 남습니다. 답을 잃고 다시 보내도 한 번만 저장합니다. `kind` 와 맞지 않는 값을 보내면 422 입니다. CVC 는 받는 자리가 없고, 보내도 저장하지 않습니다.
       parameters:
         - $ref: '#/components/parameters/LoginId'
       requestBody:
@@ -1026,7 +1056,7 @@ paths:
     post:
       tags: [vault]
       operationId: finishLogin
-      summary: 저장하지 않고 직접 로그인하거나 그만두기
+      summary: 저장하지 않고 직접 하거나 그만두기
       description: direct 면 같은 화면을 사용자에게 넘깁니다(`browser.handover.requested`). 넘길 화면이 없는 카드(`site` 가 비어 있음)면 422 입니다. 같은 결과를 다시 보내면 200, 다른 결과면 409 입니다.
       parameters:
         - $ref: '#/components/parameters/LoginId'
@@ -1054,6 +1084,36 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/phone/lookups/{lookup_id}/answer:
+    post:
+      tags: [phone]
+      operationId: answerPhoneLookup
+      summary: 폰에서 찾은 것 돌려주기
+      description: |
+        `phone.lookup.requested` 로 물은 것을 앱이 폰 안에서 찾아 맞는 것만 보냅니다. 서버는 저장하지 않고 묻던 답에 바로 넘깁니다.
+        10초 안에 답하지 않으면 보지 못한 것으로 하고, `asking` 을 보내면 거기서 60초까지 더 기다립니다.
+      parameters:
+        - name: lookup_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PhoneAnswer'
+      responses:
+        '204':
+          description: 묻던 답에 넘김
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: 이미 답했거나 기다리다 끝난 물음
         '422':
           $ref: '#/components/responses/ValidationError'
 
@@ -1133,6 +1193,81 @@ paths:
       tags: [memory]
       operationId: deleteMemory
       summary: 기억 삭제 (되돌릴 수 없음)
+      responses:
+        '204':
+          description: 삭제됨
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/rules:
+    get:
+      tags: [rules]
+      operationId: listRules
+      summary: 규칙 목록 (켠 것과 끈 것 모두. 최근에 저장하거나 바꾼 것부터)
+      description: 규칙은 사용자가 채팅에서 한 말로만 생긴다. 여기서 새로 만들지는 않는다.
+      responses:
+        '200':
+          description: 규칙 목록
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Rule'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/rules/{rule_id}:
+    parameters:
+      - name: rule_id
+        in: path
+        required: true
+        schema:
+          type: string
+    patch:
+      tags: [rules]
+      operationId: updateRule
+      summary: 규칙 고치기, 켜기, 끄기 (적은 것만 바뀐다)
+      description: instruction 을 바꾸면 저장해도 되는 규칙인지 모델이 확인하느라 몇 초, 길면 20초쯤 걸린다.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuleEdit'
+      responses:
+        '200':
+          description: 바뀐 규칙
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Rule'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 켜 둔 규칙이 상한(30개, 모두 합쳐 1,500자)을 넘어 바꾸지 않음. message 를 그대로 보여 주면 된다
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: 저장할 수 없는 규칙(승인, 볼트, 사실 확인, 안전을 바꾸는 것)이거나 요청 값이 틀림. 앞의 것은 message 에 까닭이 있다
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    delete:
+      tags: [rules]
+      operationId: deleteRule
+      summary: 규칙 삭제 (바로 뒤에 채팅에서 "방금 그거 취소해" 로 되돌릴 수 있음)
       responses:
         '204':
           description: 삭제됨
@@ -1535,6 +1670,7 @@ paths:
           - `approval.resolved`     data: ApprovalEventData
           - `approval.updated`      data: ApprovalEventData        (됐는지 모르게 끝났거나, 됐는지 사용자가 알려 줌)
           - `notification.created`  data: NotificationCreatedData
+          - `phone.lookup.requested` data: PhoneLookupEventData   (폰 안에서 찾아 달라고 함. 다시 연결하면 또 올 수 있어 id 로 한 번만 답함)
           - `pong`                  data: {"server_time": "..."}
           - `error`                 data: ErrorData
       parameters:
@@ -1550,8 +1686,17 @@ paths:
           schema:
             type: string
           description: |
-            앱이 그릴 수 있는 카드를 쉼표로 이어 적습니다. 지금은 `login`(로그인 저장 카드) 하나입니다. 마지막으로 연결한
-            앱이 적지 않았으면 서버는 그 카드를 띄우지 않고 화면을 넘깁니다(`browser.handover.requested`).
+            앱이 그릴 수 있는 카드를 쉼표로 이어 적습니다. `login` 은 로그인 저장 카드, `card` 는 결제 카드 저장
+            카드입니다. 마지막으로 연결한 앱이 적지 않은 카드는 서버가 띄우지 않고 화면을 넘깁니다(`browser.handover.requested`).
+        - name: X-App-Phone
+          in: header
+          required: false
+          schema:
+            type: string
+            examples: ['contacts=on, calendar=ask']
+          description: |
+            앱이 폰에서 찾아 줄 수 있는 것과 그 상태입니다. `on` 은 바로 볼 수 있고, `ask` 는 처음 찾을 때 권한을 묻고, `off` 는
+            사용자가 거절했거나 껐습니다. 마지막으로 연결한 앱이 적지 않은 것은 모델에게 그 툴을 보이지 않습니다.
       responses:
         '101':
           description: Switching Protocols — 이후 위 이벤트 봉투(JSON 텍스트 프레임)로 통신
@@ -2151,6 +2296,28 @@ components:
           type: string
           format: date-time
 
+    VaultUse:
+      type: object
+      required: [item_id, label, host, fields, used_at]
+      properties:
+        item_id:
+          type: string
+        label:
+          type: [string, 'null']
+          description: 항목의 이름. 지운 항목이면 null
+        host:
+          type: string
+          description: 값을 넣은 칸이 있던 페이지나 프레임의 호스트
+        fields:
+          type: array
+          description: 넣은 필드의 이름
+          items:
+            type: string
+        used_at:
+          type: string
+          format: date-time
+          description: 마지막 칸에 넣은 때
+
     VaultItemUpdate:
       type: object
       required: [fields]
@@ -2167,19 +2334,23 @@ components:
 
     LoginRequest:
       type: object
-      description: 비서가 로그인 화면에서 멈추고 띄운 카드
-      required: [id, conversation_id, task_id, site, host, caution, action, item_label, status, log_in, created_at, expires_at]
+      description: 비서가 로그인이나 결제 화면에서 멈추고 띄운 카드
+      required: [id, kind, conversation_id, task_id, site, host, caution, action, item_label, status, log_in, created_at, expires_at]
       properties:
         id:
           type: string
           examples: [lgn_000001]
+        kind:
+          type: string
+          enum: [login, card]
+          description: 볼트에 저장할 것. card 는 결제 카드
         conversation_id:
           type: string
         task_id:
           type: string
         site:
           type: [string, 'null']
-          description: 저장한 로그인을 쓸 수 있는 등록 도메인. 국제화 도메인은 퓨니코드. 비어 있으면 저장할 때 사용자가 적는다
+          description: 저장한 것을 쓸 수 있는 등록 도메인. 국제화 도메인은 퓨니코드. 비어 있으면 저장할 때 사용자가 적는다
           examples: [naver.com]
         host:
           type: [string, 'null']
@@ -2190,8 +2361,8 @@ components:
           description: 비슷하게 꾸민 주소이거나 전에 저장한 곳과 다른 주소일 때의 경고
         action:
           type: [string, 'null']
-          description: 저장한 뒤 바로 할 일. 없으면 저장만 할 수 있다
-          examples: ["'아이디', '비밀번호' 칸에 넣고 '로그인' 을(를) 누릅니다"]
+          description: 저장한 뒤 바로 할 일. 없으면 저장만 할 수 있다. 결제 카드는 칸에 넣기만 하고 버튼은 누르지 않는다
+          examples: ["'아이디', '비밀번호' 칸에 넣고 '로그인' 을(를) 누릅니다", "'카드번호', '월', '년' 칸에 넣습니다. 버튼은 누르지 않습니다"]
         item_label:
           type: [string, 'null']
           description: 고칠 볼트 항목의 이름. 없으면 새로 저장한다
@@ -2214,7 +2385,7 @@ components:
 
     LoginValues:
       type: object
-      required: [password]
+      description: kind 가 login 이면 site, username, password 를, card 면 number, exp_month, exp_year, holder 를 보낸다
       properties:
         site:
           type: [string, 'null']
@@ -2228,10 +2399,35 @@ components:
           maxLength: 8000
           description: 저장한 로그인을 고칠 때 비우면 그대로 둔다. 새로 저장할 때 비우면 422
         password:
-          type: string
+          type: [string, 'null']
           writeOnly: true
           minLength: 1
           maxLength: 8000
+          description: kind 가 login 이면 꼭 있어야 한다
+        number:
+          type: [string, 'null']
+          writeOnly: true
+          minLength: 1
+          maxLength: 8000
+          description: 카드 번호 13~19자리. 띄어쓰기와 - 는 뺀다. 새로 저장할 때는 유효기간과 함께 꼭 있어야 하고, 고칠 때 비운 값은 그대로 둔다
+        exp_month:
+          type: [string, 'null']
+          writeOnly: true
+          minLength: 1
+          maxLength: 8000
+          description: 만료 월. 1에서 12
+        exp_year:
+          type: [string, 'null']
+          writeOnly: true
+          minLength: 1
+          maxLength: 8000
+          description: 만료 연도. 29나 2029. 유효기간이 지났으면 422
+        holder:
+          type: [string, 'null']
+          writeOnly: true
+          minLength: 1
+          maxLength: 8000
+          description: 카드에 적힌 이름. 없어도 된다
         log_in:
           type: boolean
           default: false
@@ -2273,6 +2469,44 @@ components:
               changed_at:
                 type: string
                 format: date-time
+
+    RuleEdit:
+      type: object
+      properties:
+        instruction:
+          type: string
+          minLength: 1
+          maxLength: 300
+          description: 앞으로 지킬 방식 하나. 줄바꿈과 연속 공백은 한 칸으로 줄이고, 공백만 있으면 422
+        enabled:
+          type: boolean
+
+    Rule:
+      type: object
+      required: [id, instruction, said, message_id, enabled, created_at, updated_at]
+      properties:
+        id:
+          type: string
+        instruction:
+          type: string
+          example: 답 끝에 한 줄 요약을 붙인다
+        said:
+          type: string
+          description: 근거가 된 사용자의 말. 그 대화를 지우면 빈 문자열이 되고 규칙은 남는다
+          example: 앞으로 답 끝에 한 줄 요약을 붙여 줘
+        message_id:
+          type: string
+          nullable: true
+          description: 그 말이 있는 메시지. 대화를 지우면 null
+        enabled:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+          description: 고치거나 켜고 끈 때. 규칙끼리 또는 기억과 어긋나면 늦은 쪽이 맞다
 
     ImprovementUpdate:
       type: object
@@ -2656,6 +2890,103 @@ components:
         login:
           $ref: '#/components/schemas/LoginRequest'
 
+    PhoneLookupEventData:
+      type: object
+      required: [lookup]
+      properties:
+        lookup:
+          $ref: '#/components/schemas/PhoneLookup'
+
+    PhoneLookup:
+      type: object
+      description: 앱이 폰 안에서 찾을 것
+      required: [id, kind, names, start, end, query, limit]
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          enum: [contacts, calendar]
+        names:
+          type: array
+          description: 연락처. 이 가운데 하나라도 맞는 사람을 찾는다
+          items:
+            type: string
+        start:
+          type: [string, 'null']
+          format: date-time
+          description: 일정을 찾을 기간의 처음
+        end:
+          type: [string, 'null']
+          format: date-time
+          description: 기간의 끝. 들어가지 않는다
+        query:
+          type: string
+          description: 제목, 장소, 설명에 이 낱말이 있는 일정만. 비어 있으면 모두
+        limit:
+          type: integer
+          description: 돌려줄 수의 상한 (연락처 10, 일정 50)
+
+    PhoneAnswer:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [found, asking, denied, off, closed, failed]
+          description: |
+            found 는 찾아봄(없으면 빈 목록), asking 은 권한 창을 띄움(사용자가 고르면 다시 답함), denied 는 권한을 거절함,
+            off 는 앱 설정에서 끔, closed 는 권한을 물어야 하는데 앱이 화면에 없음, failed 는 폰이 읽지 못함
+        contacts:
+          type: array
+          maxItems: 10
+          items:
+            $ref: '#/components/schemas/PhoneContact'
+        events:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/PhoneEvent'
+        total:
+          type: integer
+          minimum: 0
+          description: 상한 때문에 보내지 못한 것까지 센 수
+
+    PhoneContact:
+      type: object
+      description: 모든 글은 500자까지
+      required: [name]
+      properties:
+        name: { type: string }
+        nickname: { type: string }
+        company: { type: string }
+        title: { type: string, description: 직함 }
+        phones:
+          type: array
+          maxItems: 10
+          items:
+            type: object
+            required: [number]
+            properties:
+              number: { type: string }
+              label: { type: string, examples: [휴대전화] }
+        emails:
+          type: array
+          maxItems: 10
+          items: { type: string }
+
+    PhoneEvent:
+      type: object
+      description: 모든 글은 500자까지
+      required: [title, start, end]
+      properties:
+        title: { type: string }
+        start: { type: string, examples: ['2027-01-18T10:00+09:00', '2027-01-18'], description: 날짜만 있으면 종일 일정 }
+        end: { type: string, description: 종일 일정이면 마지막 날 }
+        location: { type: string }
+        description: { type: string }
+        calendar: { type: string, description: 일정이 들어 있는 캘린더의 이름 }
+
     BrowserInput:
       description: x, y, to_x, to_y 는 화면 너비·높이에 대한 0~1 비율
       discriminator:
@@ -2811,6 +3142,7 @@ components:
             - browser.handover.updated
             - vault.login.requested
             - vault.login.updated
+            - phone.lookup.requested
             - pong
             - error
         ts:
@@ -2836,6 +3168,7 @@ components:
         browser.handover.updated: '#/components/schemas/BrowserHandoverEventData'
         vault.login.requested: '#/components/schemas/LoginEventData'
         vault.login.updated: '#/components/schemas/LoginEventData'
+        phone.lookup.requested: '#/components/schemas/PhoneLookupEventData'
         pong: '#/components/schemas/PongData'
         error: '#/components/schemas/ErrorData'
 
