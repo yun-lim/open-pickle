@@ -73,13 +73,16 @@ final class Stage {
         }
     }
 
-    func picture(_ name: String) {
-        guard let folder = ProcessInfo.processInfo.environment["OPEN_PICKLE_PICTURES"], let view = window.contentView,
-              let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
-        view.cacheDisplay(in: view.bounds, to: bitmap)
-        try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
-        try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(filePath: folder).appending(path: "\(name).png"))
-    }
+    func picture(_ name: String) { OpenPickleTests.picture(window.contentView, name) }
+}
+
+@MainActor
+func picture(_ view: NSView?, _ name: String) {
+    guard let folder = ProcessInfo.processInfo.environment["OPEN_PICKLE_PICTURES"], let view,
+          let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+    view.cacheDisplay(in: view.bounds, to: bitmap)
+    try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+    try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(filePath: folder).appending(path: "\(name).png"))
 }
 
 /// 띄우지 않아도 앞에 있는 창처럼 군다. 뒤에 있는 창의 첫 클릭은 창을 앞으로 가져오기만 한다.

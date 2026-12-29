@@ -85,6 +85,8 @@ public final class ChatModel {
     public private(set) var sent = 0
     public private(set) var answerWhenSent: String?
 
+    /// 서버가 보낸 이벤트마다, 채팅에 옮기기 전에 부른다.
+    @ObservationIgnored public var onEvent: (ServerEvent) -> Void = { _ in }
     @ObservationIgnored public let api: RuntimeAPI
     @ObservationIgnored private let saved: SavedChat?
     @ObservationIgnored private var fromDisk: Set<String> = []
@@ -166,6 +168,7 @@ public final class ChatModel {
             return
         }
         clock.hear(event.ts)
+        onEvent(event)
         await handle(event)
     }
 

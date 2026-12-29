@@ -3,17 +3,26 @@ import OpenPickleKit
 import SwiftUI
 
 /// 채팅 화면의 목록과 입력 칸을 서로 이어 준다.
-@MainActor
+@MainActor @Observable
 final class ChatPane {
-    weak var list: MessageListView?
-    weak var composer: ComposerTextView?
-    private var keys: Any?
+    /// 지난 글 찾기가 열려 있는지.
+    var finding = false
+    /// 맨 아래에서 한 화면 넘게 올라와 있는지.
+    fileprivate(set) var awayFromEnd = false
+
+    @ObservationIgnored weak var list: MessageListView?
+    @ObservationIgnored weak var composer: ComposerTextView?
+    /// 입력 칸에서 Esc 를 쳤고 닫을 찾기가 없다.
+    @ObservationIgnored var onCancel: () -> Void = {}
+    @ObservationIgnored private var keys: Any?
 
     init() {
         keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             MainActor.assumeIsolated { self?.redirect(event) == true } ? nil : event
         }
     }
+
+    func cancel() { if finding { finding = false } else { onCancel() } }
 
     /// 어디를 눌러 두었든 글자를 치면 입력 칸에 쓴다. 그대로 두면 SwiftUI 가 빈칸을 화면의 첫 단추를 누른 것으로 본다.
     func redirect(_ event: NSEvent) -> Bool {
@@ -175,6 +184,7 @@ final class MessageListView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         }
         approvalsChanged(anchor, seesCard)
         settle(anchor)
+        lookAway()
         tick()
         preload()
     }
@@ -237,6 +247,7 @@ final class MessageListView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         clip.setBoundsOrigin(NSPoint(x: 0, y: y))
         scroll.reflectScrolledClipView(clip)
         placing = false
+        lookAway()
     }
 
     private func firstVisible() -> Anchor? {
@@ -268,7 +279,7 @@ final class MessageListView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         watchFound(mark ? id : nil)
         guard let index = rows.firstIndex(where: { $0.bubble?.id == id }) else { return }
         follow = false
-        place(table.rect(ofRow: index).minY - (mark ? 60 : 0))
+        place(table.rect(ofRow: index).minY - (mark ? 12 : 0))
         follow = chat.approvals.isEmpty && atBottom
     }
 
@@ -284,9 +295,17 @@ final class MessageListView: NSView, NSTableViewDataSource, NSTableViewDelegate 
     }
 
     func goToEnd() {
-        follow = true
+        follow = chat.approvals.isEmpty
         answerWhenSent = nil
         place(bottom)
+    }
+
+    /// 화면을 그리는 중에 불릴 수 있어 그 뒤에 적는다.
+    private func lookAway() {
+        let height = scroll.contentView.bounds.height
+        let away = height > 0 && scroll.contentView.bounds.minY < bottom - height
+        guard away != pane.awayFromEnd else { return }
+        DispatchQueue.main.async { [pane] in pane.awayFromEnd = away }
     }
 
     @objc private func began() { scrolling = true }
@@ -301,6 +320,7 @@ final class MessageListView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         guard !placing, laidOut == bounds.size else { return }
         answerWhenSent = nil
         follow = chat.approvals.isEmpty && atBottom
+        lookAway()
         preload()
     }
 

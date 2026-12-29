@@ -197,3 +197,46 @@ private func waiting(_ server: FakeServer, _ approvals: [String]) async -> ChatM
     #expect(stage.composer.string == "첫 줄\n")
     #expect(server.requests("POST /chat/messages").isEmpty)
 }
+
+// MARK: 찾기와 맨 아래로
+
+@MainActor
+@Test func aFoundMessageIsShownAndTheEndIsOneClickAway() async throws {
+    let server = FakeServer()
+    let all = (0..<50).map { message("m\($0)", $0 % 2 == 0 ? "user" : "assistant", "\($0)번째 글입니다. 치과 예약을 이야기했습니다.", at: $0) }
+    server.on("POST /conversations/conv_main/messages/search") { _ in
+        let items = [4, 2].map { #"{"id":"m\#($0)","role":"user","text":"\#($0)번째 글입니다. 치과 예약을 이야기했습니다.","created_at":"2026-12-29T00:0\#($0):00Z","found":["치과","예약"]}"# }
+        return (200, #"{"items":[\#(items.joined(separator: ","))]}"#)
+    }
+    let chat = await opened(server, all)
+    let stage = Stage(chat: chat)
+    await stage.raise()
+    #expect(!stage.pane.awayFromEnd)
+
+    stage.pane.finding = true
+    await stage.settle()
+    let field = try #require(stage.window.firstResponder as? NSTextView)
+    #expect(field !== stage.composer)
+    field.insertText("치과", replacementRange: NSRange(location: NSNotFound, length: 0))
+    await stage.settle(0.6)
+    stage.picture("find")
+    // Return 은 첫 결과로 가고, 찾기는 남아 있다.
+    field.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+    await stage.settle(0.4)
+    stage.picture("find-opened")
+    #expect(stage.pane.finding)
+    let top = stage.list.scroll.contentView.bounds.minY
+    let row = try #require(stage.list.rows.firstIndex { $0.bubble?.id == "m4" })
+    #expect(stage.list.table.rect(ofRow: row).minY - top == 12)
+    #expect(stage.list.rows[row].found)
+    #expect(stage.pane.awayFromEnd)
+    #expect(server.requests("POST /chat/messages").isEmpty)
+
+    stage.pane.cancel()
+    await stage.settle()
+    #expect(!stage.pane.finding)
+    #expect(stage.window.firstResponder === stage.composer)
+    stage.list.goToEnd()
+    await stage.settle()
+    #expect(!stage.pane.awayFromEnd && stage.list.follow)
+}

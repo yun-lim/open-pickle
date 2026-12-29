@@ -9,6 +9,7 @@ final class ComposerTextView: NSTextView {
     var onChange: () -> Void = {}
     var onFiles: ([URL]) -> Void = { _ in }
     var onPicture: (Data) -> Void = { _ in }
+    var onCancel: () -> Void = {}
     private var shifted = false
     private var kept: NSTextStorage?
 
@@ -74,8 +75,11 @@ final class ComposerTextView: NSTextView {
 
     /// 한글을 조합하던 중에 Return 을 누르면 입력기가 글자를 다 적은 뒤에 이 명령을 보낸다. 그래서 여기서 읽은 글에는 마지막 글자가 있다.
     override func doCommand(by selector: Selector) {
-        guard selector == #selector(insertNewline(_:)) else { return super.doCommand(by: selector) }
-        if shifted { insertNewlineIgnoringFieldEditor(nil) } else { submit() }
+        switch selector {
+        case #selector(insertNewline(_:)): if shifted { insertNewlineIgnoringFieldEditor(nil) } else { submit() }
+        case #selector(cancelOperation(_:)), #selector(complete(_:)): onCancel()
+        default: super.doCommand(by: selector)
+        }
     }
 
     func submit() {
@@ -168,6 +172,8 @@ struct Composer: View {
     let chat: ChatModel
     let drafts: DraftBox
     let pane: ChatPane
+    /// 작은 창에서는 창이 곧 입력 칸의 테두리다.
+    var framed = true
     var onSent: () -> Void = {}
 
     @State private var revision = 0
@@ -194,9 +200,10 @@ struct Composer: View {
             }
             .padding(.horizontal, 8).padding(.vertical, 6)
         }
-        .background(Color.ink(Ink.card), in: .rect(cornerRadius: 21))
-        .overlay { RoundedRectangle(cornerRadius: 21).strokeBorder(Color.ink(Ink.hairline)) }
-        .shadow(color: .black.opacity(0.06), radius: 8, y: 2)
+        .background {
+            if framed { RoundedRectangle(cornerRadius: 21).fill(Color.ink(Ink.card)).shadow(color: .black.opacity(0.06), radius: 8, y: 2) }
+        }
+        .overlay { if framed { RoundedRectangle(cornerRadius: 21).strokeBorder(Color.ink(Ink.hairline)) } }
     }
 
     private func setUp(_ text: ComposerTextView) {
@@ -212,6 +219,7 @@ struct Composer: View {
         }
         text.onFiles = { drafts.add($0) }
         text.onPicture = { drafts.add(picture: $0) }
+        text.onCancel = { [weak pane] in pane?.cancel() }
     }
 
     private func pick() {

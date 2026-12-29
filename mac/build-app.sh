@@ -7,9 +7,13 @@ cd "$(dirname "$0")"
 swift build -c release --product OpenPickle
 app="dist/Open Pickle.app"
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$(swift build -c release --show-bin-path)/OpenPickle" "$app/Contents/MacOS/OpenPickle"
 strip -rSTx "$app/Contents/MacOS/OpenPickle"
+icons=$(mktemp -d)
+swift icon.swift "$icons/AppIcon.iconset"
+iconutil -c icns -o "$app/Contents/Resources/AppIcon.icns" "$icons/AppIcon.iconset"
+rm -rf "$icons"
 cp Info.plist "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(git rev-list --count HEAD 2>/dev/null || echo 1)" "$app/Contents/Info.plist"
 

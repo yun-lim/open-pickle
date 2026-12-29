@@ -7,36 +7,28 @@ struct ChatView: View {
     @Bindable var files: FileStore
     let pane: ChatPane
     @State private var drafts: DraftBox
+    @State private var find: FindModel
 
     init(chat: ChatModel, files: FileStore, pane: ChatPane) {
         (self.chat, self.files, self.pane) = (chat, files, pane)
         _drafts = State(initialValue: DraftBox(chat: chat))
+        _find = State(initialValue: FindModel(chat: chat))
     }
 
     var body: some View {
         VStack(spacing: 0) {
             StatusLine(chat: chat)
+            if pane.finding {
+                FindPanel(find: find, onOpen: go, onClose: { pane.finding = false }).frame(maxWidth: 740).padding(.horizontal, 14).padding(.vertical, 6)
+            }
             ZStack {
                 MessageList(chat: chat, files: files, pane: pane)
                 if let empty = chat.emptyText {
                     Text(empty).type(.detail, Ink.secondary).multilineTextAlignment(.center).padding(.horizontal, 24)
                 }
             }
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(chat.phoneCards) { PhoneCardLine(card: $0) }
-                if let notice = chat.notice { Text(notice).type(.small, Ink.tertiary).padding(.horizontal, 6) }
-                if let draft = chat.failedDraft { FailedDraftCard(chat: chat, issue: draft.issue) }
-                if let quote = chat.replyingTo {
-                    HStack {
-                        QuoteText(quote: quote).accessibilityLabel("답장할 글: \(quote.line)")
-                        Spacer()
-                        IconButton(symbol: "xmark", label: "답장 취소", size: 11) { chat.reply(to: nil) }
-                    }
-                    .padding(.leading, 6)
-                }
-                Composer(chat: chat, drafts: drafts, pane: pane)
-            }
-            .frame(maxWidth: 740).padding(.horizontal, 14).padding(.bottom, 14)
+            .overlay(alignment: .bottomTrailing) { if pane.awayFromEnd { EndButton { pane.list?.goToEnd() }.padding(14) } }
+            ChatFooter(chat: chat, drafts: drafts, pane: pane).frame(maxWidth: 740).padding(.horizontal, 14).padding(.bottom, 14)
         }
         .frame(minWidth: 380, minHeight: 320)
         .background(Color.ink(Ink.canvas))
@@ -46,12 +38,48 @@ struct ChatView: View {
             return !dropped.isEmpty
         }
         .quickLookPreview($files.previewing)
-        .onAppear { pane.composer?.focus() }
+        .onAppear {
+            pane.composer?.focus()
+            pane.onCancel = { [chat] in chat.reply(to: nil) }
+        }
+        .onChange(of: pane.finding) { _, finding in if !finding { pane.composer?.focus() } }
+    }
+
+    private func go(_ found: FoundMessage) {
+        Task {
+            if await find.open(found.id) { pane.list?.go(to: found.id, mark: true) } else if find.problem == nil { pane.finding = false }
+        }
+    }
+}
+
+/// 입력 칸과, 그 위에 뜨는 안내들.
+struct ChatFooter: View {
+    let chat: ChatModel
+    let drafts: DraftBox
+    let pane: ChatPane
+    var framed = true
+    var onSent: () -> Void = {}
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(chat.phoneCards) { PhoneCardLine(card: $0) }
+            if let notice = chat.notice { Text(notice).type(.small, Ink.tertiary).padding(.horizontal, 6) }
+            if let draft = chat.failedDraft { FailedDraftCard(chat: chat, issue: draft.issue) }
+            if let quote = chat.replyingTo {
+                HStack {
+                    QuoteText(quote: quote).accessibilityLabel("답장할 글: \(quote.line)")
+                    Spacer()
+                    IconButton(symbol: "xmark", label: "답장 취소", size: 11) { chat.reply(to: nil) }
+                }
+                .padding(.leading, 6)
+            }
+            Composer(chat: chat, drafts: drafts, pane: pane, framed: framed, onSent: onSent)
+        }
     }
 }
 
 /// 잘 연결되어 있으면 아무것도 보이지 않는다.
-private struct StatusLine: View {
+struct StatusLine: View {
     let chat: ChatModel
 
     var body: some View {
@@ -65,6 +93,19 @@ private struct StatusLine: View {
             .frame(minHeight: 26).padding(.horizontal, 20)
             .accessibilityElement(children: .combine)
         }
+    }
+}
+
+private struct EndButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "arrow.down").font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.ink(Ink.primary))
+                .frame(width: 32, height: 32).background(Color.ink(Ink.card), in: .circle)
+                .overlay { Circle().strokeBorder(Color.ink(Ink.hairline)) }.shadow(color: .black.opacity(0.1), radius: 6, y: 2)
+        }
+        .buttonStyle(.plain).help("맨 아래로").accessibilityLabel("맨 아래로")
     }
 }
 
