@@ -308,13 +308,24 @@ async def read_value(target: Any, script: str, arg: Any = None) -> Any:
     """페이지의 스크립트가 돌려주는 목록이나 객체.
 
     Map 을 제 것으로 바꿔 쓰는 오래된 사이트가 있다(국립중앙도서관). Playwright 는 돌려줄 값을 페이지의 Map 으로 옮겨 적다가
-    실패하면 말없이 None 을 준다. 글자 하나는 그대로 오므로 JSON 으로 다시 받는다.
+    실패하면 말없이 None 을 준다. 글자 하나는 그대로 오므로 JSON 으로 다시 받는다. 그래도 받지 못하면 다른 페이지 오류와 같은
+    PlaywrightError 를 내어, 부르는 쪽이 그 프레임이나 링크만 건너뛰게 한다.
     """
+    from playwright.async_api import Error as PlaywrightError
+
     value = await target.evaluate(script, arg)
     if value is not None:
         return value
     text = await target.evaluate(f"async (...args) => JSON.stringify(await ({script})(...args))", arg)
-    return None if text is None else json.loads(text)
+    try:
+        found = json.loads(text)
+    except (TypeError, ValueError, RecursionError):
+        # Map 을 함수가 아닌 것으로 바꾼 페이지에서는 글자 하나도 오지 않는다.
+        raise PlaywrightError("페이지의 값을 받지 못했습니다") from None
+    if isinstance(found, str):
+        # 배열의 toJSON 도 바꾼 페이지는 목록을 글로 적는다.
+        raise PlaywrightError("페이지가 목록이나 객체를 돌려주지 못했습니다")
+    return found
 
 
 # 네이버 지도의 검색 결과나 카페 글처럼 본문이 iframe 안에 있는 페이지가 있다. 이보다 작은 것은 광고나

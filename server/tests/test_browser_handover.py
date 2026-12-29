@@ -278,6 +278,15 @@ async def test_the_user_logs_in_and_the_model_goes_on(phone, shop, caplog):  # n
     assert seen[-1] == f"GET /{USER_ID}"
 
 
+async def test_a_title_with_half_a_character_is_handed_over(phone, shop, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(test_browser_session, "page_for", lambda *_: "<script>document.title = '주문서 \\ud83d'</script>")
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    assert handover.title == "주문서 "
+    await phone.handovers.finish(handover.id, "done")
+    await running
+
+
 async def test_finished_screens_stay_finished(phone, shop):  # noqa: F811
     await phone.call("browser_visit", url=shop[0])
     running, handover = await phone.ask()

@@ -903,6 +903,35 @@ async def test_a_page_that_replaced_map_is_opened_and_pressed(browser, shop, mon
     assert [link["text"] for link in read.links] == ["국립중앙도서관 소장 자료 안내"]
 
 
+UNREADABLE = {
+    "Map is a namespace": "<script>var Map = {open() {}}</script>",
+    "Map and toJSON are replaced": f"{OWN_MAP}<script>Array.prototype.toJSON = function () {{ return '[' + this.join() + ']' }}</script>",
+}
+
+
+@pytest.mark.parametrize("script", UNREADABLE.values(), ids=UNREADABLE)
+async def test_a_page_whose_values_cannot_be_read_is_skipped(browser, shop, monkeypatch, script):
+    """링크나 칸을 받지 못해도 본문은 읽고, 그런 페이지를 프레임으로 넣은 페이지는 열린다."""
+    broken = f"{script}<h1>오시는 길</h1><a href='/map'>지도에서 자세히 보기</a>"
+    outer = "<button>예약하기</button><iframe src='/broken' width='400' height='400'></iframe>"
+    monkeypatch.setattr(sys.modules[__name__], "page_for", lambda method, path, _: broken if path == "/broken" else outer)
+    read = await browser.sessions._reader.read(f"{shop[0]}/broken")
+    assert "오시는 길" in read.text and read.links == ()
+    assert (await browser.call("browser_visit", url=shop[0]))["elements"] == ["[1] button '예약하기'"]
+
+
+# 스크립트가 글자 수를 세어 자르다 반쪽만 남긴 😀
+HALF = "<script>document.write('\\ud83d')</script>"
+
+
+async def test_a_button_with_half_a_character_is_pressed(browser, shop, monkeypatch):
+    page = f"<button onclick=\"location = '/liked'\">좋아요{HALF}</button>"
+    monkeypatch.setattr(sys.modules[__name__], "page_for", lambda *_: page)
+    assert (await browser.call("browser_visit", url=shop[0]))["elements"] == ["[1] button '좋아요'"]
+    await browser.act(("click", "좋아요", {}))
+    assert shop[1][-1] == "GET /liked"
+
+
 async def test_login_with_vault_values(browser, shop):
     url, seen = shop
     await browser.call("browser_visit", url=url)
@@ -1578,6 +1607,18 @@ def test_a_chat_asks_before_it_buys_from_a_search_form(deepseek, shop, monkeypat
     decide(client, task["approval_id"], "approve")
     wait_for_task(client, accepted["task_id"], "completed")
     assert seen == ["GET /", "POST /paid"]
+
+
+@pytest.mark.parametrize("tool", ["browser_open_url", "browser_visit"])
+@pytest.mark.parametrize("page", [f"<a href='/review'>{'가' * 79}😀 끝</a>", f"<p>좋은 상품이에요 {HALF}</p>"], ids=["cut by us", "cut by the page"])
+def test_a_page_with_half_a_character_is_answered(deepseek, shop, monkeypatch, tool, page):  # noqa: F811
+    monkeypatch.setattr(sys.modules[__name__], "page_for", lambda *_: page)
+    client, sent = deepseek([tool_reply(tool, json.dumps({"url": shop[0]})), text_reply("읽었습니다")])
+    reader = client.app.state.runtime.browser_reader
+    reader._resolver, reader._connect = public_resolver, connect_public_to_local
+    wait_for_task(client, chat(client, f"{shop[0]} 읽어 줘")["task_id"], "completed")
+    text = json.loads(sent[1]["messages"][-1]["content"])["text"]
+    assert "가" * 79 in text or "좋은 상품이에요" in text
 
 
 def test_chat_logs_in_after_one_approval(deepseek, shop):  # noqa: F811
