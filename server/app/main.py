@@ -137,7 +137,15 @@ from .approvals import (
     without_receipt,
     without_unasked,
 )
-from .briefing import add_briefing_once, asked_now, offer_briefing_once, renew_briefing
+from .briefing import (
+    ASKED,
+    BRIEFING,
+    add_briefing_once,
+    ask_once,
+    asked_now,
+    offer_briefing_once,
+    renew_briefing,
+)
 from .cards import plain_card
 from .config import Settings, get_settings
 from .connectors import (
@@ -255,6 +263,7 @@ from .tools.browser_photo import PagePhotos
 from .tools.browser_session import (
     BrowserSessions,
     browser_conversation_id,
+    browser_in_chat,
     browser_in_job,
     browser_task_id,
     browser_user_text,
@@ -460,9 +469,9 @@ class Runtime:
     logins: LoginRequests | None = None
     # 폰의 연락처와 일정 찾기
     phone: PhoneLookups | None = None
-    # 마지막으로 연결한 앱이 그릴 수 있다고 알린 카드. 옛 앱은 알리지 않는다.
+    # 마지막으로 연결한 폰 앱이 그릴 수 있다고 알린 카드. 옛 앱은 알리지 않는다.
     app_cards: frozenset[str] = frozenset()
-    # 서버를 켠 뒤 앱이 한 번이라도 연결했는지
+    # 서버를 켠 뒤 폰 앱이 한 번이라도 연결했는지
     app_connected: asyncio.Event = field(default_factory=asyncio.Event)
     # 승인 대기 중인 태스크 코루틴이 기다리는 Future
     approval_waiters: dict[str, asyncio.Future[None]] = field(default_factory=dict)
@@ -1296,6 +1305,7 @@ async def _run_chat(
         browser_conversation_id.set(conversation_id)
         browser_task_id.set(task_id)
         browser_in_job.set(job is not None)
+        browser_in_chat.set(turn is not None)
         if turn is not None:
             turn.written = lambda: "".join(streamed)
         history = await _load_history(rt, conversation_id, user_message_id)
@@ -1368,7 +1378,11 @@ async def _run_chat(
         ended = [r for r in await rt.store.ended_rules() if history.since and r.updated_at >= history.since]
         saved_rules = await rt.store.list_rules()
         if dropped := rt.vault.redact(dropped_block(saved_rules, ended)):
-            history.messages.append({"role": "system", "content": dropped})
+            # 그만둔 뒤에 한 말보다 앞에 둔다. 맨 끝에 두면 그 뒤에 부탁한 "이 얘기 하는 동안만 반말로" 까지 그만두라는 말이 된다.
+            over_at = max(rule.updated_at for rule in ended)
+            later = [id(entry) for at, entry in history.asked if at > over_at]
+            place = next((n for n, m in enumerate(history.messages) if id(m) in later), len(history.messages))
+            history.messages.insert(place, {"role": "system", "content": dropped})
         history.messages.append({"role": "user", "content": with_images(content, new_images(files))})
         if job is None:
             # 맡긴 일의 지시는 모델이 쓴 글이라 사용자가 한 말로 치지 않는다.
@@ -1480,6 +1494,12 @@ async def _run_chat(
                 footer = receipt([o for o in outcomes if o.name != SETTLE], rt.tools)
                 if footer:
                     await on_text("\n\n" + footer if streamed else footer)
+                elif turn is not None and answer and not interrupted:
+                    # 두 답이 함께 끝나도 한 번만 권한다.
+                    async with rt.busy(ASKED):
+                        ask = await ask_once(rt.store, text, answer)
+                    if ask:
+                        await on_text("\n\n" + ask)
                 reply = "".join(streamed).strip() or (NOT_APPROVED if denied else NO_ANSWER)
                 if job is not None:
                     # 마지막 답만 전한다(JOB_NOTE). 메일을 보내지 못했어도 알아본 답은 함께 돌려준다.
@@ -1825,6 +1845,8 @@ class History:
     overheard: bool = False
     # 여기 담은 가장 오래된 메시지의 때
     since: datetime | None = None
+    # 사용자가 말한 때와 그 말을 담은 messages 의 항목
+    asked: list[tuple[datetime, dict[str, Any]]] = field(default_factory=list)
     # 바로 앞의 비서 답에 붙은, 만든 그림의 id
     last_pictures: list[str] = field(default_factory=list)
 
@@ -1944,6 +1966,7 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
             else:
                 await close_unanswered()
                 history.append({"role": "user", "content": ended_block() + content})
+                result.asked.append((message.created_at, history[-1]))
             unanswered.append(message)
             if message.attachments:
                 result.read_untrusted = True
@@ -4701,7 +4724,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         briefing = await add_briefing_once(rt.store) if _can_brief(result) else None
         if briefing is not None:
             await rt.publish("schedule.updated", {"schedule": briefing.model_dump(mode="json")})
-            if not briefing.enabled:
+            if briefing.prompt != BRIEFING.prompt:
+                note = (
+                    f" 고치신 '{briefing.title}' 스케줄은 그대로 두었습니다. 일정과 메일도 넣으려면 "
+                    "대화에서 말해 주세요."
+                )
+            elif not briefing.enabled:
                 note = " 아침 브리핑은 꺼져 있습니다. 대화에서 켜 달라고 하면 일정과 메일도 정리해 보냅니다."
             else:
                 # 구글 없이 쓰던 브리핑은 사용자가 평일만 받거나 한 번만 받게 바꿨을 수 있다.
@@ -5067,9 +5095,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return
 
         await websocket.accept()
-        rt.app_cards = frozenset(websocket.headers.get("x-app-cards", "").split(","))
-        rt.phone.connected(websocket.headers.get(PHONE_HEADER))
-        rt.app_connected.set()
+        # 맥 앱은 로그인 카드를 채우거나 폰 안을 찾지 못한다. 폰이 알린 것을 지우지 않는다.
+        if websocket.headers.get("x-app") != "mac":
+            rt.app_cards = frozenset(websocket.headers.get("x-app-cards", "").split(","))
+            rt.phone.connected(websocket.headers.get(PHONE_HEADER))
+            rt.app_connected.set()
         connection_id = new_id("ws")
         queue = rt.bus.subscribe()
         relay = Relay(rt.turns)

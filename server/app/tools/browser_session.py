@@ -7,6 +7,7 @@
   번호, 이름, 사이트가 실제 페이지와 같은지 확인한다. 그래서 승인 카드에 보인 이름 그대로 실행된다.
 - 위험도는 모델이 아니라 요소를 보고 정한다. 다른 페이지로 가는 링크와 사용자가 쓴 말로 하는
   검색은 low, 칸을 채우기만 하거나 다른 말로 검색하면 medium, 버튼을 누르거나 볼트 값을 넣으면 high 다.
+  로그인하지 않은 창에서 찾아보기를 한 번 승인받으면 그 답에서 글을 적지 않는 누르기는 low 다(look_around).
 - 사람 확인(캡차, 2단계 인증)이 보이면 멈춘다. 풀거나 우회하지 않고 사용자에게 넘긴다(browser_handover).
 - 로그인한 창과 다른 사이트를 여는 창은 쿠키를 나누지 않는다(Window). 다른 사이트의 글에 있던 링크나
   그 페이지가 돌려보낸 주소가 로그인된 채로 열리지 않게 한다.
@@ -34,6 +35,7 @@ from ..router import ToolSpec
 from ..schemas import RiskLevel
 from ..store import Store
 from ..vault import MIN_REDACTED_LENGTH, REDACTED, _redaction_pattern
+from . import look_around
 from .browser_files import STILL_LOADING, Answers, PageFiles
 from .browser_window import Window, _host
 from .browser_worker import (
@@ -44,6 +46,7 @@ from .browser_worker import (
     is_domain_allowed,
 )
 from .human_check import find_human_check
+from .look_around import site_of
 from .registry import (
     FIRST_MAY_BE_DONE,
     Line,
@@ -52,6 +55,7 @@ from .registry import (
     ToolError,
     ToolUnsure,
     approved_card,
+    approved_lines,
     made_files,
     stop_wanted,
 )
@@ -133,6 +137,8 @@ browser_conversation_id: ContextVar[str | None] = ContextVar(
 browser_task_id: ContextVar[str | None] = ContextVar("browser_task_id", default=None)
 # 맡겨서 뒤에서 하는 일인지
 browser_in_job: ContextVar[bool] = ContextVar("browser_in_job", default=False)
+# 사용자가 기다리는 채팅의 답인지. 예약 실행과 맡긴 일은 아니다.
+browser_in_chat: ContextVar[bool] = ContextVar("browser_in_chat", default=False)
 # 이 대화에서 사용자가 직접 쓴 글
 browser_user_text: ContextVar[str] = ContextVar("browser_user_text", default="")
 
@@ -355,14 +361,20 @@ DESCRIBE_JS = """
     }
     about = [...names, el.name, el.id, el.autocomplete, near].filter(Boolean).join(' ');
   }
-  const form = el.form;
+  const form = el.form, submit = type === 'submit' || type === 'image';
+  const picker = el.closest('[role=checkbox], [role=switch], [role=radio]')?.getAttribute('role');
   // 이름이 action 인 칸이 있으면 form.action 은 그 칸이다.
   const action = form && form.getAttribute('action');
+  // 스크립트로 폼을 보내는 버튼이나 링크도 있어, 폼 안에 있으면 보내는 버튼이 아니어도 본다.
+  const to = el.getAttribute('formaction') || (form || el.closest('form'))?.getAttribute('action') || '';
   const searches = !!form && (form.getAttribute('method') || '').toLowerCase() === 'get' &&
     form.hasAttribute('action') && !form.querySelector('input[type=password]') && URL.canParse(action, document.baseURI);
   const search = searches ? new URL(action, document.baseURI).href : '';
   return {
-    visible, kind, href, name: name.slice(0, 500), submit: type === 'submit' || type === 'image',
+    visible, kind, href, name: name.slice(0, 500), submit, names: names.filter(Boolean).join(' '),
+    named: names.slice(0, -2).some(text => /[\\p{L}\\p{N}]/u.test(text || '')),
+    sends_to: to && URL.canParse(to, document.baseURI) ? new URL(to, document.baseURI).href : to,
+    marks: el.getAttribute('class') || '', picks: kind === 'toggle' ? type : picker === 'switch' ? 'checkbox' : picker || '',
     form: form ? [...document.forms].indexOf(form) : -1, search,
     checked: kind === 'toggle' ? el.checked : null,
     options: kind === 'select' ? [...el.options].map(o => o.label.trim()) : [],
@@ -441,6 +453,15 @@ class Element:
     search: str
     # 눌러서 고르기만 하고 글은 적을 수 없는 칸(readonly)인지
     locked: bool = False
+    # 이름이 될 수 있는 것을 모두 이은 글과, 사람이 읽을 이름이 있는지. 그림만 있는 버튼에는 없다.
+    names: str = field(default="", repr=False)
+    named: bool = False
+    # 이것이 든 폼을 보내는 주소
+    sends_to: str = ""
+    # class
+    marks: str = field(default="", repr=False)
+    # 켜고 끄는 것(checkbox)이나 하나를 고르는 것(radio)인지. role 로 만든 것도 든다.
+    picks: str = ""
     # 다시 그려도 같은 칸인지 알아보는 표시(호스트, 종류, name 이나 id, 이름)와, 화면에 하나뿐인지
     key: tuple[str, ...] = ()
     alone: bool = True
@@ -645,6 +666,11 @@ def _words(text: str) -> str:
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text).lower()
 
 
+def _unspaced(name: str) -> str:
+    """'구 매' 처럼 한 글자씩 띄어 쓴 이름을 붙인다. '제주 문화' 의 '주 문' 은 붙이지 않는다."""
+    return re.sub(r"(?<![가-힣])([가-힣])\s+(?=[가-힣])", r"\1", name)
+
+
 def _risky_address(url: str, *, logged_in: bool) -> bool:
     """여는 것만으로 무언가 바뀔 수 있는 주소인지. 사이트가 정한 경로와 ? 뒤의 명령만 보고 검색어는 보지 않는다."""
     address = urlsplit(url)
@@ -685,13 +711,37 @@ def _is_risky_link(element: Element, window: Window) -> bool:
     return _risky_address(element.href, logged_in=window.carries(_host(element.href)))
 
 
+def _promises(step: Step, element: Element) -> bool:
+    """누르면 약속이나 동의가 생기거나 무언가를 보낼 수 있는지. 버튼이 스스로 밝힌 이름과 주소를 본다."""
+    words = _unspaced(f"{element.names} {_words(step.text or '')}")
+    if element.picks == "checkbox" or any(r.search(words) for r in (RISKY_LINK, PAYING, look_around.ASKS_AGAIN)):
+        return True
+    # 글은 '다음' 이고 class 만 주문인 버튼. name 과 id 는 names 에 들어 있다.
+    if DOING_HINT.search(element.marks) and not (SEEKS.search(words) or SORTS.search(words)):
+        return True
+    return any(
+        look_around.promises(url) or look_around.ASKS_AGAIN.search(_words(unquote_plus(urlsplit(url).path)))
+        or _risky_address(url, logged_in=True)
+        for url in (element.sends_to, element.href) if url
+    )
+
+
+def _only_looks(step: Step, element: Element) -> bool:
+    """찾아보는 동안 더 묻지 않을 누르기나 고르기인지. 링크는 여기서 정하지 않는다."""
+    if step.action not in ("click", "select") or element.kind == "link" or not element.named or element.picks:
+        return False
+    if _promises(step, element) or look_around.SETTLES.search(element.names):
+        return False
+    to = element.sends_to
+    return not to or site_of(_host(to)) == site_of(_host(element.frame.url))
+
+
 def _does_more(name: str) -> bool:
     """검색 폼에 든 버튼의 이름이 결제나 삭제처럼 찾기가 아닌 일인지.
 
     우리말은 하는 일이 끝에 온다. '결제 내역 조회' 는 찾기이고 '구매 안내 확인 후 결제' 는 아니다.
     """
-    # '구 매' 처럼 한 글자씩 띄어 쓴 이름. '제주 문화' 의 '주 문' 은 붙이지 않는다.
-    name = re.sub(r"(?<![가-힣])([가-힣])\s+(?=[가-힣])", r"\1", name)
+    name = _unspaced(name)
     if DOING.search(name):
         return True
     does, seeks = (max((m.start() for m in kind.finditer(name)), default=-1) for kind in (RISKY_BUTTON, SEEKS))
@@ -1415,6 +1465,11 @@ class BrowserSessions:
                     form=(index, info["form"]),
                     search=info["search"],
                     locked=info["locked"],
+                    names=_words(info["names"]),
+                    named=info["named"],
+                    sends_to=info["sends_to"],
+                    marks=_words(info["marks"]),
+                    picks=info["picks"],
                     key=element_key(frame, info),
                     sends=sends,
                 )
@@ -1610,6 +1665,10 @@ class BrowserSessions:
     def assess(self, arguments: dict[str, Any]) -> RiskLevel:
         session = self._current()[1]
         plan = self._plan(session, self._parse(arguments))
+        return RiskLevel.LOW if self._looking(session, plan) else self._risk(session, plan)
+
+    def _risk(self, session: Session, plan: list[tuple[Step, Element]]) -> RiskLevel:
+        """찾아보기를 승인받지 않았을 때의 위험도."""
         if any(step.action == "fill_vault" for step, _ in plan):
             return RiskLevel.HIGH
         step, last = plan[-1]
@@ -1633,10 +1692,57 @@ class BrowserSessions:
         typed = " ".join(s.text or "" for s, _ in plan if s.action == "fill").lower().split()
         return RiskLevel.LOW if all(word in said for word in typed) else RiskLevel.MEDIUM
 
+    @staticmethod
+    def _can_look(session: Session, plan: list[tuple[Step, Element]]) -> bool:
+        """'이 사이트에서 찾아보기' 로 승인받을 수 있는 누르기인지. 승인하면 그 뒤로 이런 누르기는 더 묻지 않는다."""
+        window, site = session.window, site_of(session.site)
+        if not browser_in_chat.get() or session.in_job or not all(_only_looks(*one) for one in plan):
+            return False
+        if window.sites or session.lent or session.from_vault or site in window.guarded:
+            return False
+        if any(element.submit and _may_not_search(element, window) for _, element in plan):
+            return False
+        frames = session.page.frames
+        return (
+            session.context.pages == [session.page]
+            and all(site_of(_host(element.frame.url)) == site for _, element in plan)
+            and not any(look_around.takes_payment(frame.url) for frame in frames)
+            and not any(look_around.promises(url) for url in (session.page.url, *(e.frame.url for _, e in plan)))
+            # 화면의 숫자판으로 전화번호나 비밀번호를 적을 수 있다. 달력에는 0 이 없다.
+            and not (
+                any(re.match(r"\d(?!\d)", element.name) for _, element in plan)
+                and any(re.match(r"0(?!\d)", e.name) and e.kind == "button" for e in session.elements.values())
+            )
+        )
+
+    def _looking(self, session: Session, plan: list[tuple[Step, Element]]) -> bool:
+        """앞서 승인받은 찾아보기에 드는지."""
+        allowed = browser_task_id.get(), session.page, site_of(session.site)
+        return session.window.looking == allowed and self._can_look(session, plan)
+
+    def _notice(self, session: Session, plan: list[tuple[Step, Element]], risk: RiskLevel, approved: bool) -> None:
+        """찾아보기를 승인받았으면 적어 둔다. 글을 적거나 약속이 될 것을 승인받았으면 이 사이트에서는 누를 때마다 묻는다.
+
+        여러 화면으로 나뉜 신청서는 앞 화면에 적은 글을 서버가 들고 있다가 마지막의 '확인' 에서 받으므로, 새 페이지가 열려도
+        풀지 않는다. 사용자가 쓴 말로 하는 검색(low)은 원래 묻지 않는 것이라 빼되, 누구인지 적으면 그것도 센다.
+        """
+        window, site, shown = session.window, site_of(session.site), approved_lines.get()
+        wrote = any(
+            s.action in ("fill", "enter")
+            and (risk is not RiskLevel.LOW or look_around.tells_who(e.names, s.text or ""))
+            for s, e in plan
+        )
+        if wrote or (approved and any(_promises(*one) for one in plan)):
+            window.looking = None
+            window.guarded.add(site)
+        elif shown is not None and shown.title == look_around.TITLE and self._can_look(session, plan):
+            window.looking = browser_task_id.get(), session.page, site
+
     def describe(self, arguments: dict[str, Any]) -> str:
         act = self._parse(arguments)
         session = self._current()[1]
-        last, element = self._plan(session, act)[-1]
+        plan = self._plan(session, act)
+        last, element = plan[-1]
         filled = sum(step.action not in ("click", "enter") for step in act.steps)
         parts = [f"{filled}칸 입력"] if filled else []
         if last.action == "click":
@@ -1647,6 +1753,8 @@ class BrowserSessions:
         elif last.action == "enter":
             parts.append(f"'{last.name}' 에서 Enter")
         card = f"{act.site}: {', '.join(parts)}"
+        if self._can_look(session, plan):
+            card += f"\n{look_around.TITLE}: {'. '.join(look_around.EFFECTS)}"
         if elsewhere := _saved_elsewhere(session, act.steps):
             card += f"\n{elsewhere}"
         if browser_task_id.get() in self._reopening:
@@ -1667,6 +1775,8 @@ class BrowserSessions:
         if browser_task_id.get() in self._again:
             lines.insert(0, Line("", FIRST_MAY_BE_DONE))
 
+        if self._can_look(session, plan):
+            return look_around.card(lines)
         last, element = plan[-1]
         presses = last.action in ("click", "enter")
         effects = []
@@ -1717,7 +1827,7 @@ class BrowserSessions:
             self._touch(key, session)
             act = self._parse(arguments)
             plan = self._plan(session, act)
-            await self._verify(session, plan)
+            await self._verify(session, plan, looking=self._looking(session, plan))
             step, element = plan[-1]
             is_link = step.action == "click" and element.kind == "link"
             from_vault = [e for s, e in plan if s.action == "fill_vault"]
@@ -1727,8 +1837,10 @@ class BrowserSessions:
             session.turn += 1
             session.acted = {e.frame for _, e in plan}
             window, sources = session.window, (session.site, _host(element.frame.url))
-            risk = self.assess(arguments)
-            approved = needs_approval(risk, self._auto_approve)
+            looking, risk = self._looking(session, plan), self._risk(session, plan)
+            approved = looking or needs_approval(risk, self._auto_approve)
+            if not looking:
+                self._notice(session, plan, risk, approved)
             to = _host(element.href)
             # 결제창에서 QR코드 같은 링크나 결제를 시작한 가게로 돌아가는 링크를 열어도 앞의 승인은 이어진다. 다만 남이 쓴
             # 글의 링크일 수도 있으므로 이미 거쳐 온 사이트 사이로 좁아진다. 바깥 보내기 주소를 거쳐 다른 사이트에 로그인을
@@ -1748,7 +1860,8 @@ class BrowserSessions:
                 # 새 창을 여는 목록 같은 것을 막지 않는다.
                 window.open(session.page.url, session.page, approved=not window.sites)
             # 링크는 승인받은 것만 누른 것으로 본다. 나머지는 주소를 여는 것과 같아, 연 기사가 밀어 넣는 파일은 받지 않는다.
-            session.files.ask(pressed=not is_link, approved=approved)
+            # 찾아보기로 누른 것은 하나씩 승인받지 않았으므로 다음 페이지가 보내는 파일까지 받지는 않는다.
+            session.files.ask(pressed=not is_link, approved=approved and not looking)
             for number, (step, element) in enumerate(plan, 1):
                 try:
                     # 넣다가 멈춰도 값이 들어갔을 수 있어 먼저 적는다.
@@ -1805,7 +1918,7 @@ class BrowserSessions:
                 # 누른 뒤 스스로 닫히는 창은 오류로 끝난다. 남은 창을 읽어 결과를 확인한다.
                 if not page.is_closed():
                     raise
-            # 결제나 삭제로 보이는 주소면 GET 이어도 찾기로 보지 않는다.
+            # 결제나 삭제로 보이는 주소면 GET 이어도 찾기로 보지 않는다. 찾아보기 카드로 누른 것(looking)은 risk 에 들지 않는다.
             finds = risk is RiskLevel.LOW and not _risky_address(element.search, logged_in=bool(window.sites))
             searched = element.search if finds else ""
             reading = self._read_after(session, pressed=True, searched=searched)
@@ -1830,8 +1943,9 @@ class BrowserSessions:
             self.reopening(task_id)
             raise ToolError(SCREEN_GONE)
 
-    async def _verify(self, session: Session, plan: list[tuple[Step, Element]]) -> None:
-        """승인을 기다리는 동안 페이지가 바뀌었으면 아무것도 하지 않는다."""
+    async def _verify(self, session: Session, plan: list[tuple[Step, Element]], *, looking: bool) -> None:
+        """승인을 기다리는 동안 페이지가 바뀌었으면 아무것도 하지 않는다. 찾아보기로 누르는 것(looking)은 사람이 보지 않으므로
+        묻지 않게 한 까닭도 그대로여야 한다."""
         same = _host(session.page.url) == session.site
         for _, element in plan if same else []:
             try:
@@ -1843,6 +1957,9 @@ class BrowserSessions:
             name = _element_name(self.hide(session, info["name"]), index, _host(element.frame.url))
             same = same and info["visible"] and (info["kind"], name) == (element.kind, element.name)
             same = same and info["href"] == element.href
+            if looking:
+                now = _words(info["names"]), info["sends_to"], info["picks"]
+                same = same and now == (element.names, element.sends_to, element.picks)
             # 가린 값이 다른 값으로 바뀐 것은 가린 이름으로는 알 수 없다.
             same = same and (REDACTED not in name or info["name"] == element.raw_name)
         if not same:

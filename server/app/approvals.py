@@ -15,6 +15,7 @@ from typing import Any
 
 from .schemas import Approval, RiskLevel
 from .store import DELETED_TITLE, Store
+from .tools import look_around
 from .tools.registry import (
     FIRST_MAY_BE_DONE,
     Tool,
@@ -229,6 +230,7 @@ async def execute_approved(
     name = tool.spec.name
     # 실행한 뒤에는 화면이 바뀌어 위험도를 다시 판단할 수 없다.
     changes = changes_something(tool, assess_risk(tool, approval.arguments))
+    looks = approval.card is not None and approval.card.title == look_around.TITLE
     card, shown_at = approved_card.set(asked_first(approval)), card_shown_at.set(approval.created_at)
     lines = approved_lines.set(approval.card)
     by = answer_by.set(asyncio.get_running_loop().time() + timeout)
@@ -239,9 +241,9 @@ async def execute_approved(
         except ToolError as exc:
             unsure = isinstance(exc, ToolUnsure)
             await store.finish_execution(approval_id, "unknown" if unsure else "failed")
-            return ToolOutcome(name, False, str(exc), approval_id, changed=changes and unsure)
+            return ToolOutcome(name, False, str(exc), approval_id, changed=changes and unsure, looks_around=looks)
         await store.finish_execution(approval_id, "succeeded")
-        return ToolOutcome(name, True, content, approval_id, changed=changes)
+        return ToolOutcome(name, True, content, approval_id, changed=changes, looks_around=looks)
     except Exception as exc:
         logger.exception("approved tool outcome unknown: %s", name)
         with suppress(Exception):
@@ -262,9 +264,11 @@ def _last_by_tool(outcomes: Iterable[ToolOutcome]) -> list[ToolOutcome]:
 def failed_action(outcomes: list[ToolOutcome], tools: ToolRegistry) -> ToolOutcome | None:
     """승인받은 작업 중 끝내 성공하지 못한 것. 있으면 태스크를 완료로 처리하지 않는다.
 
-    페이지 읽기처럼 읽기만 하는 것은 못 해도 다른 데서 찾아 답할 수 있으므로 세지 않는다.
+    페이지 읽기처럼 읽기만 하는 것과 찾아보기는 못 해도 다른 데서 찾아 답할 수 있으므로 세지 않는다.
     """
-    approved = [o for o in outcomes if o.approval_id and not _only_reads(tools.get(o.name))]
+    approved = [
+        o for o in outcomes if o.approval_id and not (o.looks_around or _only_reads(tools.get(o.name)))
+    ]
     return next((o for o in _last_by_tool(approved) if not o.ok), None)
 
 
@@ -292,7 +296,7 @@ def receipt(outcomes: list[ToolOutcome], tools: ToolRegistry) -> str:
         if o.ok
         else f"⚠️ {tools.title(o.name)}: {'됐는지 확인하지 못함' if o.changed else '실패'} - {o.content}"
         for o in outcomes
-        if o.approval_id or tells(o)
+        if (o.approval_id and (o.ok or not o.looks_around)) or tells(o)
     ]
     worked = {o.name for o in outcomes if o.ok}
 
@@ -303,7 +307,7 @@ def receipt(outcomes: list[ToolOutcome], tools: ToolRegistry) -> str:
             return f"⚠️ {o.unasked}"
         return f"⚠️ {tools.title(o.name)}: {'일부는 ' if o.name in worked else ''}{_why_not(o)}"
 
-    lines += dict.fromkeys(map(undone, _not_done(outcomes)))
+    lines += dict.fromkeys(map(undone, _not_done(outcomes, tools)))
     return RECEIPT_HEADER + "\n" + "\n".join(lines) if lines else ""
 
 
@@ -318,11 +322,11 @@ def without_unasked(result: str) -> str:
     return "\n".join(line for line in result.splitlines() if not line.endswith(UNASKED)).strip()
 
 
-def _not_done(outcomes: list[ToolOutcome]) -> list[ToolOutcome]:
+def _not_done(outcomes: list[ToolOutcome], tools: ToolRegistry) -> list[ToolOutcome]:
     """승인 없이 부른 것 중 끝내 하지 못한 것.
 
-    찾거나 읽는 툴은 한 곳이 안 되면 다른 곳을 보므로 한 번이라도 됐으면 뺀다. 바꾸는 툴은 다른 것이 됐다고
-    실패를 숨기지 않게, 같은 것을 다시 해서 됐을 때만 뺀다. 승인하지 않은 것과 됐는지 모르는 것은 언제나 남긴다.
+    찾거나 읽는 툴은 한 곳이 안 되면 다른 곳을 보므로 한 번이라도 됐거나 다른 툴이 찾아왔으면 뺀다. 바꾸는 툴은
+    다른 것이 됐다고 실패를 숨기지 않게, 같은 것을 다시 해서 됐을 때만 뺀다. 승인하지 않은 것과 됐는지 모르는 것은 언제나 남긴다.
     승인받아 바꾼 것은 앞의 실패를 지우지 않는다. 제목이 같은 다른 날 일정이나 같은 사람에게 보내는 다른 메일일 수 있다.
     실패한 인자를 그대로 두고 모자란 것만 더해 다시 했으면 같은 일이다.
     """
@@ -335,15 +339,26 @@ def _not_done(outcomes: list[ToolOutcome]) -> list[ToolOutcome]:
     def made_up_for(n: int, o: ToolOutcome) -> bool:
         if any(d.ok and d.name == o.name and _completes(o, d) for d in outcomes[n + 1 :]):
             return True
+        if o.target is None and _found_elsewhere(o, outcomes, tools):
+            return True
         done = last_ok.get((o.name, o.target))
         return done is not None and (o.target is None or done > n)
 
     return [
         o
         for n, o in enumerate(outcomes)
-        if not (o.ok or o.approval_id)
+        if not (o.ok or (o.approval_id and not o.looks_around))
         and (o.denied or o.changed or not made_up_for(n, o))
     ]
+
+
+def _found_elsewhere(failed: ToolOutcome, outcomes: list[ToolOutcome], tools: ToolRegistry) -> bool:
+    tool = tools.get(failed.name)
+    return (
+        tool is not None
+        and tool.found_elsewhere is not None
+        and any(o.ok and tool.found_elsewhere(failed, o) for o in outcomes)
+    )
 
 
 def _completes(failed: ToolOutcome, done: ToolOutcome) -> bool:
