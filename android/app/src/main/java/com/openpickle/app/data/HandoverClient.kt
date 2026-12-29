@@ -82,8 +82,11 @@ internal sealed interface HandoverInput {
 }
 
 internal sealed interface HandoverReply<out T> {
-    /** [site] 는 화면 그림에 나온 페이지의 호스트다. 주소가 없는 페이지면 비어 있고, 서버가 알려 주지 않으면 null 이다. */
-    data class Ok<T>(val value: T, val site: String? = null) : HandoverReply<T>
+    /**
+     * [site] 는 화면 그림에 나온 페이지의 호스트다. 주소가 없는 페이지면 비어 있고, 서버가 알려 주지 않으면 null 이다.
+     * [waitMillis] 는 그 화면을 눌러도 되기까지 남은 시간이고, 서버가 알려 주지 않으면 0 이다.
+     */
+    data class Ok<T>(val value: T, val site: String? = null, val waitMillis: Long = 0) : HandoverReply<T>
 
     /** 다른 기기에서 끝냈거나, 시간이 지났거나, 서버가 다시 시작했다. */
     data object Ended : HandoverReply<Nothing>
@@ -163,7 +166,8 @@ internal class HandoverClient(
                             in 200..299 -> runCatching {
                                 val source = requireNotNull(it.body).source()
                                 require(!source.request(MAX_BYTES + 1))
-                                HandoverReply.Ok(read(source.readByteArray()), it.header("X-Handover-Site"))
+                                val wait = it.header("X-Handover-Wait-Ms")?.toLongOrNull() ?: 0
+                                HandoverReply.Ok(read(source.readByteArray()), it.header("X-Handover-Site"), wait)
                             }.getOrDefault(HandoverReply.Unconfirmed)
                             401, 403 -> HandoverReply.SignInRequired
                             404, 409, 410 -> HandoverReply.Ended
