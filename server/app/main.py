@@ -92,7 +92,9 @@ from .agent import (
     CREATE_FILE,
     CREATE_IMAGE,
     DENIED,
+    DROP_LEARNED,
     IMPROVE,
+    LEARN_TOOLS,
     MEDIA_TOOLS,
     RULE_TOOLS,
     SUMMARY_FOOTER,
@@ -198,6 +200,17 @@ from .jobs import (
     job_summary,
     undone_line,
 )
+from .learning import (
+    DROP_WITHIN,
+    LEARNED,
+    OFFER,
+    OFFERED,
+    Learned,
+    Learner,
+    learned_notice,
+    learned_record,
+    learned_report,
+)
 from .lettering import build_text_tool
 from .media import Made, MediaFailed, media_record, media_report, media_rule
 from .notes import Notes, recent
@@ -300,7 +313,14 @@ from .tools.registry import (
     stop_saved,
     stop_wanted,
 )
-from .tools.rules import Rules, RulesFull, build_rule_tools, dropped_block, rule_block
+from .tools.rules import (
+    Rules,
+    RulesFull,
+    build_rule_tools,
+    dropped_block,
+    reworded_block,
+    rule_block,
+)
 from .tools.schedules import (
     REPORT_CONDITION,
     SCHEDULING_TOOLS,
@@ -428,6 +448,9 @@ NO_STORE = {"Cache-Control": "no-store"}
 # 스케줄 실행 결과로 저장·알림에 싣는 최대 글자 수
 SCHEDULE_RESULT_MAX_CHARS = 2000
 NOTIFY_BODY_MAX_CHARS = 500
+# 마지막 말의 끝 이만큼에 이런 말이 있으면 사용자의 답을 기다리는 것으로 본다. "어느 날로 잡을지 알려 주세요."
+ASKING_CHARS = 200
+ASKING = re.compile(r"\?|주세요|주시면|주십시오")
 # 서버가 꺼지며 끊긴 답은 부탁한 지 이만큼 안이면 이어서 한다. 더 지났으면 때가 지났을 수 있어 알리기만 한다.
 RESUME_WITHIN = timedelta(minutes=30)
 JOB_INTERRUPTED = "서버가 다시 시작돼 멈췄습니다. 저절로 다시 하지 않으니 필요하면 다시 부탁해 주세요"
@@ -501,6 +524,8 @@ class Runtime:
     videos: VideoMaker | None = None
     # 개선 요청을 적고 보내는 것
     improvements: Improvements | None = None
+    # 연결한 계정에서 알아 둘 것을 찾는 것
+    learner: Learner | None = None
     notes: Notes = field(init=False)
     rules: Rules = field(init=False)
     # 대화 정리를 기다리는 중인지. 그사이에 온 말도 함께 정리한다.
@@ -522,6 +547,7 @@ class Runtime:
             await asyncio.sleep(self.settings.tidy_delay_seconds)
         finally:
             self.tidying = False
+        await _offer_learning(self)
         await self.notes.tidy(conversation_id)
 
     async def publish(self, event_type: str, data: dict[str, Any]) -> None:
@@ -668,6 +694,16 @@ def build_runtime(settings: Settings) -> Runtime:
         settings.job_max_running,
     )
     runtime.tools.extend(runtime.jobs.tools())
+    if runtime.connectors["google"].configured:
+        runtime.learner = Learner(
+            runtime.connectors["google"],
+            store,
+            vault.redact,
+            lambda request: runtime.router.stream(request),
+            runtime.jobs,
+            partial(_run_learning, runtime),
+        )
+        runtime.tools.extend(runtime.learner.tools())
     runtime.improvements = Improvements(
         settings,
         store,
@@ -1048,6 +1084,8 @@ async def _run_chat(
     message_id = answer_message_id(task_id)
     registry = tools or rt.phone.fit(rt.tools)
     hidden = set() if rt.jobs.unfinished() else {CHANGE_JOB}
+    if not await rt.store.list_audit_since(utcnow() - DROP_WITHIN, LEARNED):
+        hidden.add(DROP_LEARNED)
     # 이어서 온 말을 듣는 곳. 맡긴 일은 대화의 답이 전한 바뀐 조건만 듣는다.
     talk = job.turn if job is not None else turn
     busy = job.busy if job is not None else rt.busy(task_id)
@@ -1274,7 +1312,7 @@ async def _run_chat(
         await leave_if_stopping()
         if rt.jobs.unfinished():
             # 이 답이 방금 맡긴 일의 조건을 바꾸는 말일 수 있다.
-            hidden.clear()
+            hidden.discard(CHANGE_JOB)
         for one in said:
             await rt.store.answer_with(one.message_id, task_id)
             one.settle(task_id)
@@ -1405,10 +1443,13 @@ async def _run_chat(
         saved_rules = await rt.store.list_rules()
         if dropped := rt.vault.redact(dropped_block(saved_rules, ended)):
             # 그만둔 뒤에 한 말보다 앞에 둔다. 맨 끝에 두면 그 뒤에 부탁한 "이 얘기 하는 동안만 반말로" 까지 그만두라는 말이 된다.
-            over_at = max(rule.updated_at for rule in ended)
+            now_on = {rule.id for rule in saved_rules if rule.enabled}
+            over_at = max(rule.updated_at for rule in ended if rule.id not in now_on)
             later = [id(entry) for at, entry in history.asked if at > over_at]
             place = next((n for n, m in enumerate(history.messages) if id(m) in later), len(history.messages))
             history.messages.insert(place, {"role": "system", "content": dropped})
+        if reworded := rt.vault.redact(reworded_block(saved_rules, ended)):
+            history.messages.append({"role": "system", "content": reworded})
         history.messages.append({"role": "user", "content": with_images(content, new_images(files))})
         if job is None:
             # 맡긴 일의 지시는 모델이 쓴 글이라 사용자가 한 말로 치지 않는다.
@@ -3317,6 +3358,69 @@ async def _run_media(
         )
 
 
+async def _run_learning(
+    rt: Runtime, job: Job, learn: Callable[[], Awaitable[Learned]]
+) -> None:
+    """연결한 계정에서 알아 둘 것을 찾아 기억하고, 무엇을 기억했는지 부탁한 대화에 보인다."""
+    working_on.set(Work.JOB)
+    learned, failure = None, ""
+    rt.steps[job.id] = [job.doing]
+    try:
+        task = await rt.store.update_task(job.id, status=s.TaskStatus.RUNNING, progress=0.05)
+        await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
+        learned = await learn()
+    except (ToolError, ProviderError) as exc:
+        failure = str(exc)
+    except TimeoutError:
+        failure = "제때 끝나지 않아 아무것도 기억하지 않았습니다. 잠시 뒤 다시 부탁해 주세요"
+    except Exception:
+        logger.exception("could not learn from the connected account: %s", job.id)
+        failure = "서버 내부 오류로 처리하지 못했습니다"
+    finally:
+        rt.steps.pop(job.id, None)
+    async with job.busy:
+        if learned is None:
+            await _fail_job(rt, job.id, job.title, failure)
+            return
+        body = rt.vault.redact(learned_report(learned))
+        await _finish_job(
+            rt,
+            job.id,
+            job_report(job.title, body),
+            notice=learned_notice(learned),
+            # 일정과 메일의 제목이 섞여 있어 다음 답이 외부 글로 다루게 한다.
+            record=rt.vault.redact(learned_record(learned)),
+            also=partial(rt.learner.save, job.id, learned),
+        )
+
+
+async def _offer_learning(rt: Runtime) -> None:
+    """연결한 계정에서 알아 둘 것을 찾을지 한 번만 묻는다. 답하는 중이거나 사용자가 답할 것이 있으면 다음에 묻는다."""
+    if rt.learner is None or rt.router.is_stub_only or any(rt.turns):
+        return
+    account = await rt.learner.to_offer()
+    if not account or await rt.store.list_approvals(s.ApprovalStatus.PENDING):
+        return
+    main = await rt.store.ensure_conversation(MAIN_CONVERSATION_ID)
+    messages, _ = await rt.store.list_messages(main, limit=20)
+    last = next((m for m in reversed(messages) if m.role != "tool"), None)
+    if last is not None and (last.role == "user" or ASKING.search(last.text[-ASKING_CHARS:])):
+        return
+    async with rt.store.atomic():
+        message = await rt.store.add_message(main, "assistant", OFFER, task_id=new_id("offer"))
+        await rt.store.add_audit("system", OFFERED, account, {})
+    await rt.publish(
+        "chat.completed",
+        {
+            "conversation_id": main,
+            "task_id": message.task_id,
+            "message_id": message.id,
+            "text": message.text,
+            "attachments": [],
+        },
+    )
+
+
 async def _when_store_answers(save: Callable[[], Awaitable[Saved]]) -> Saved:
     """저장한다. DB 가 끊겼으면 돌아올 때까지 다시 해, 끝난 일의 결과를 잃지 않게 한다."""
     while True:
@@ -3343,11 +3447,12 @@ async def _finish_job(
     message_id: str | None = None,
     files: Sequence[s.FileInfo] = (),
     unsaved: Sequence[FileRecord] = (),
+    also: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
     """맡긴 대화의 메시지, 태스크의 상태, 기기 알림을 함께 남긴다. 저장하다 멈추면 하나도 남지 않는다.
 
     이미 끝난 일이면 아무것도 하지 않는다. heading 은 알림의 제목이다. unsaved 는 files 와 record_files(툴 기록에 붙일 파일의 id)
-    가운데 아직 저장하지 않은 것이다.
+    가운데 아직 저장하지 않은 것이다. also 는 그때 함께 저장할 것이 있으면 저장한다.
     """
     saved: tuple[s.Task, s.ChatMessage | None, list[s.OutboxNotification]] | None = None
 
@@ -3360,6 +3465,8 @@ async def _finish_job(
                 return
             for file in unsaved:
                 await rt.store.add_file(file)
+            if also is not None:
+                await also()
             message = None
             if task.conversation_id is not None:
                 if record:
@@ -3772,7 +3879,7 @@ async def _finish_schedule_run(
     # 예약 실행은 이미 뒤에서 돌고, 알릴 것이 없으면 대화를 지운다. 일을 또 맡기지 않는다.
     # 규칙은 사용자가 한 말로만 바꾼다. 폰은 사용자가 앱에서 물을 때만 본다.
     hidden = {
-        IMPROVE, *JOB_TOOLS, CHANGE_JOB, *MEDIA_TOOLS, *SCHEDULING_TOOLS, *RULE_TOOLS, *PHONE_TOOLS
+        IMPROVE, *JOB_TOOLS, CHANGE_JOB, *MEDIA_TOOLS, *LEARN_TOOLS, *SCHEDULING_TOOLS, *RULE_TOOLS, *PHONE_TOOLS
     }
     if LIST_JOBS in schedule.prompt:
         hidden.remove(LIST_JOBS)  # 구글 없는 브리핑. 사용자가 지시문에 더 적었어도 본다.
@@ -4779,6 +4886,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if daily
                     else " 받으시던 아침 브리핑에 이제 일정과 메일도 넣습니다. "
                 ) + "그만 받으려면 대화에서 아침 브리핑을 꺼 달라고 하세요."
+        await _offer_learning(rt)
         if result.missing_scopes:
             missing = ", ".join(connector.service.scopes[scope] for scope in result.missing_scopes)
             return _connect_page(
