@@ -25,7 +25,7 @@ import asyncio
 import json
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing, suppress
 from dataclasses import dataclass, field, replace
 from enum import Enum
@@ -41,7 +41,9 @@ logger = logging.getLogger("open_pickle.router")
 
 # 모델 서버가 잠깐 바쁠 때 다시 보내기까지 기다리는 시간(초)
 BUSY_STATUSES = frozenset({429, 500, 502, 503, 504, 529})
-RETRY_DELAYS = (2.0, 5.0, 10.0)
+RETRY_DELAYS = (2.0, 5.0, 10.0, 20.0, 20.0)
+# 처음 바쁘다고 한 때부터 이만큼(초)이 지난 뒤에는 다시 보내지 않는다. 바쁘다는 응답도 몇 초 뒤에야 온다.
+BUSY_MAX_SECONDS = 60.0
 # 뒤에서 하는 일은 몇 분 알아본 것을 버리지 않도록 5분쯤 더 기다린다.
 PATIENT_DELAYS = (30.0, 60.0, 60.0, 60.0, 60.0, 60.0)
 RETRY_MAX_SECONDS = 20.0
@@ -105,6 +107,8 @@ class ModelRequest:
     must_call_tool: bool = False
     # 설정(model_thinking)이 켜져 있으면 답하기 전에 생각하게 한다.
     may_think: bool = False
+    # 바쁜 모델 서버를 기다리기 시작할 때 한 번 부른다.
+    on_busy: Callable[[], Awaitable[None]] | None = None
     # 보내기 전에 줄에서 기다리는 동안 멈출 시간 상한
     clock: asyncio.Timeout | None = None
     # 채팅이 아니면 답을 다 받은 뒤에 넘긴다. 그 전에 멈췄으면 그때까지 받은 조각이 여기 있다.
@@ -234,6 +238,8 @@ class DeepSeekProvider(ModelProvider):
         url = f"{self._settings.deepseek_base_url.rstrip('/')}/chat/completions"
         headers = {"Authorization": f"Bearer {self._settings.deepseek_api_key}"}
         http_request = self._client.build_request("POST", url, headers=headers, json=payload)
+        busy_since: float | None = None
+        loop = asyncio.get_running_loop()
         try:
             for delay in (*RETRY_DELAYS, *(PATIENT_DELAYS if request.patient else ()), None):
                 try:
@@ -243,10 +249,17 @@ class DeepSeekProvider(ModelProvider):
                     response = await self._client.send(http_request, stream=True)
                 if delay is None or response.status_code not in BUSY_STATUSES:
                     break
+                wait = _retry_after(response, delay)
+                if busy_since is None:
+                    busy_since = loop.time()
+                    if request.on_busy is not None:
+                        await request.on_busy()
+                elif not request.patient and loop.time() + wait > busy_since + BUSY_MAX_SECONDS:
+                    break
                 await response.aclose()
                 logger.warning("model is busy: HTTP %s", response.status_code)
                 async with stepped_aside():
-                    await _sleep(_retry_after(response, delay))
+                    await _sleep(wait)
             again, blank = thinks and response.status_code == 400, True
             async with aclosing(response):
                 if response.status_code != 200 and not again:
