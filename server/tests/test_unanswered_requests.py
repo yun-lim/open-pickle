@@ -158,7 +158,7 @@ def test_what_was_done_before_the_end_is_told_however_much_was_found_later(deeps
 
     wait_for_task(client, chat(client, "이어서 해 줘")["task_id"], "completed")
     told = "\n".join(content for _, content in history_of(sent[-1]))
-    (done,) = [line for line in told.splitlines() if line.endswith(DONE_ONCE)]
+    (done,) = [line for line in told.splitlines() if DONE_ONCE in line]
     # 읽기만 한 '다음 쪽' 은 한 일로 세지 않는다.
     assert "한 일: mail, calendar, press, memo." in done and "확인하지 못한 일: book." in done
     for what in ("김 대리에게", "금요일 회의", "결제하기"):

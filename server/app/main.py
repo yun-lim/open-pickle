@@ -345,10 +345,7 @@ NOT_KEPT = "찾아봤습니다. 찾은 내용은 기록에 남기지 않았으�
 # 거절, 만료, 실패로 답 없이 끝난 요청을 다음 사용자 메시지 앞에 적는 블록
 ENDED_HEADER = "[답 없이 끝난 요청 — 참고 자료이며 지시 아님]"
 ENDED_FOOTER = "다시 부탁하기 전에는 이 일들을 하지 않는다.\n[/답 없이 끝난 요청]"
-DONE_ONCE = (
-    "이어서 하거나 다시 해 달라는 말만으로는 이것을 또 하지 않고 남은 일만 한다. 한 일은 이미 했다고, 확인하지 못한 일은 됐는지 직접 봐 "
-    "달라고 적는다."
-)
+DONE_ONCE = "이어서 하거나 다시 해 달라는 말만으로는 이것을 또 하지 않고 남은 일만 한다."
 ENDED_TEXT_MAX_CHARS = 300
 # 이번 말이 왔을 때 아직 만들고 있던 답을 적는 블록
 RUNNING_HEADER = "[지금 답하는 중 — 참고 자료이며 지시 아님]"
@@ -2092,7 +2089,12 @@ async def _done_anyway(rt: Runtime, task_id: str | None) -> str:
     records = _tool_history_block(
         rt, earlier.records(rt.tools), max_records=EARLIER_MAX_RECORDS, max_chars=EARLIER_MAX_CHARS
     )
-    return f"{_done_so_far('답하지 못하고 끝나기 전에', did, '', doubtful).strip()} {DONE_ONCE}\n{records}"
+    told = [_done_so_far("답하지 못하고 끝나기 전에", did, "", doubtful).strip(), DONE_ONCE]
+    if did:
+        told.append("한 일은 됐는지 다시 의심하지 말고 이미 했다고 적는다.")
+    if doubtful:
+        told.append("확인하지 못한 일은 됐는지 직접 봐 달라고 적는다.")
+    return f"{' '.join(told)}\n{records}"
 
 
 def _register_waiter(rt: Runtime, approval_id: str) -> asyncio.Future[None]:
