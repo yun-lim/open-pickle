@@ -1439,7 +1439,7 @@ async def test_a_stop_before_the_press_does_not_press(browser, shop, late):
 
 @pytest.mark.parametrize("saved", [True, False])
 async def test_a_press_waits_while_the_stop_is_being_saved(browser, shop, late, saved):
-    """멈추라고 한 것을 저장하는 동안에는 누르지 않고 기다린다. 저장하지 못했으면 하던 대로 누른다."""
+    """멈추라고 한 것을 저장하는 동안에는 누르지 않고 기다린다. 저장하지 못했어도 누르지 않고, 그사이 화면이 바뀌었어도 같다."""
     url, seen = shop
     late.set()
     await browser.call("browser_visit", url=f"{url}/order")
@@ -1448,20 +1448,20 @@ async def test_a_press_waits_while_the_stop_is_being_saved(browser, shop, late, 
     async def saving():
         waits.set()
         await gate.wait()
+        return saved
 
     stop_saved.set(saving)
     stop_wanted.set(lambda: saved and gate.is_set())
     pressing = asyncio.create_task(browser.act(("click", "결제하기", {})))
     await asyncio.wait_for(waits.wait(), 10)
     await asyncio.sleep(0.3)
-    assert "POST /late" not in seen
+    page = browser.sessions._sessions["conv_test"].page
+    await page.evaluate("document.querySelector('button').textContent = '50,000원 결제하기'")
     gate.set()
-    if saved:
-        with pytest.raises(ToolError, match="누르지 않았습니다"):
-            await pressing
-        assert "POST /late" not in seen
-    else:
-        assert "주문을 받았습니다" in (await pressing)["text"]
+    with pytest.raises(ToolError, match="멈추라고 해서" if saved else "저장하지 못해") as failure:
+        await pressing
+    await asyncio.sleep(0.3)
+    assert not isinstance(failure.value, ToolUnsure) and "POST /late" not in seen
 
 
 async def test_a_stop_after_the_answer_came_still_reads_it(browser, shop, late, monkeypatch):

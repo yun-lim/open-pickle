@@ -40,8 +40,9 @@ approved_card: ContextVar[str | None] = ContextVar("approved_card", default=None
 approved_lines: ContextVar[ApprovalCard | None] = ContextVar("approved_lines", default=None)
 # 하는 사이에 사용자가 멈추라고 했는지. 승인받은 일은 결과가 나온 뒤에 멈추므로, 답을 오래 기다리는 툴은 이것을 보고 줄인다.
 stop_wanted: ContextVar[Callable[[], bool]] = ContextVar("stop_wanted", default=lambda: False)
-# 멈추라고 한 것을 저장하는 중이면 끝나기를 기다린다. 저장하지 못하면 이어서 하므로, 결제 버튼을 누르기 바로 전에 기다린 뒤 위의 것을 본다.
-stop_saved: ContextVar[Callable[[], Awaitable[None]] | None] = ContextVar("stop_saved", default=None)
+# 승인받은 버튼을 누르기 바로 전에 부른다. 멈추라고 한 것을 저장하는 중이면 기다리고, 저장하지 못했으면 False 다. 답은 이어서 하지만
+# 돈이 나갈 수 있는 버튼은 누르지 않는다.
+stop_saved: ContextVar[Callable[[], Awaitable[bool]] | None] = ContextVar("stop_saved", default=None)
 # 이번 답에 붙일, 모델이 만들었거나 받은 파일
 made_files: ContextVar[list[FileInfo]] = ContextVar("made_files")
 # 그 카드를 띄운 때. 몇 시간 뒤에 승인했으면 그사이 때가 지났거나 다른 일이 있었는지 툴이 본다.

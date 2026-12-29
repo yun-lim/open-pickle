@@ -293,6 +293,7 @@ from .tools.registry import (
     ToolError,
     ToolOutcome,
     ToolRegistry,
+    answer_by,
     build_default_registry,
     card_shown_at,
     stop_saved,
@@ -439,6 +440,8 @@ STORE_RETRY_SECONDS = 5.0
 STOPPED = "멈췄습니다."
 # 승인받은 일이 끝나야 멈출 수 있을 때 멈추기 요청이 기다리는 시간
 STOP_WAIT_SECONDS = 5.0
+# 승인받은 버튼을 누르기 바로 전에, 멈추라고 한 것이 저장되기를 기다리는 시간. 넘으면 누르지 않는다.
+STOP_SAVE_SECONDS = 10.0
 # 서버를 켠 뒤 로그인 카드를 띄우려고 앱이 다시 연결하기를 기다리는 시간. 앱은 1, 2, 4, 8초로 늘려 가며 다시 연결한다.
 APP_SECONDS = 30.0
 Saved = TypeVar("Saved")
@@ -1115,6 +1118,17 @@ async def _run_chat(
         if stopping():
             raise asyncio.CancelledError
 
+    async def stop_was_saved() -> bool:
+        """승인한 뒤에 멈추라고 했는데 저장하지 못했으면 False. 저장하는 중이면 잠시 기다린다."""
+        if turn is None or not turn.stop_asked:
+            return True
+        # 일의 제한 시간이 먼저 지나면 누르지 않았는데 결과를 모르는 것이 된다.
+        until = min(asyncio.get_running_loop().time() + STOP_SAVE_SECONDS, answer_by.get() - 1)
+        with suppress(TimeoutError):
+            async with asyncio.timeout_at(until):
+                await wait_for_stop()
+        return turn.stopping
+
     async def on_start(tool: Tool, arguments: dict[str, Any]) -> None:
         await leave_if_stopping()
         if tool.spec.name == ADD_TO_ANSWER:
@@ -1193,8 +1207,11 @@ async def _run_chat(
         async with busy:
             await leave_if_stopping()
             stop_wanted.set(stopping)
-            stop_saved.set(wait_for_stop)
-            return await _execute_approved(rt, approval_id, tool, timeout)
+            saved = stop_saved.set(stop_was_saved)
+            try:
+                return await _execute_approved(rt, approval_id, tool, timeout)
+            finally:
+                stop_saved.reset(saved)
 
     async def has_news(tool: Tool) -> bool:
         return tool.spec.name != ADD_TO_ANSWER and await talk.has_news()
@@ -2566,6 +2583,8 @@ async def _apply_approval_decision(
         if approval.status != decided or task is None:
             raise
         return approval, task, False
+    if (answer := rt.turns.get(approval.task_id)) is not None:
+        answer.stop_asked = answer.being_stopped.locked()
     try:
         task = await rt.store.get_task(approval.task_id)
         if task is None:
@@ -3077,6 +3096,8 @@ async def _stop_answer(rt: Runtime, task_id: str) -> bool:
     사이 서버가 꺼져도 다시 켠 뒤에 이어서 하지 않는다.
     """
     turn = rt.turns.get(task_id)
+    if turn is not None:
+        turn.stop_asked = True
     async with turn.being_stopped if turn is not None else nullcontext():
         await rt.store.add_audit("user", STOP_ASKED, task_id, {})
         if (turn := rt.turns.get(task_id)) is not None:

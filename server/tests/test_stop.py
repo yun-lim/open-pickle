@@ -463,36 +463,139 @@ def test_nothing_new_is_started_while_the_stop_is_being_saved(talk, monkeypatch,
     assert len(added) == (0 if saved else 1)
 
 
-@pytest.mark.parametrize("saved", [True, False])
-def test_an_approved_press_waits_while_the_stop_is_being_saved(talk, monkeypatch, saved):  # noqa: F811
-    """승인받은 일이 결제 버튼을 누르기 바로 전일 때 멈추라고 했다. 저장되면 누르지 않고 멈추고, 저장하지 못했으면 누른다."""
-    client, _, _ = talk([tool_reply("press"), text_reply("끝")], [text_reply("끝")])
+def add_press(client):
+    """누르기 바로 전까지 갔다가, 놓아주면 진짜 툴처럼 멈추라고 했는지 보고 누르는 툴."""
     began, pressed, ready = [], [], client.portal.call(asyncio.Event)
 
     async def press(arguments):
         began.append(arguments)
         await ready.wait()
-        await stop_saved.get()()
+        saved = await stop_saved.get()()
         if stop_wanted.get()():
-            raise ToolError("누르지 않았습니다")
+            raise ToolError("멈추라고 해서 누르지 않았습니다")
+        if not saved:
+            raise ToolError("저장하지 못해 누르지 않았습니다")
         pressed.append(arguments)
         return "눌렀습니다"
 
     add_tool(client, "press", press, RiskLevel.HIGH)
+    return began, pressed, lambda: client.portal.call(_release, ready)
+
+
+def approve_press(client, task_id):
+    card = wait_for_task(client, task_id, "waiting_approval")["approval_id"]
+    assert decide(client, card, "approve").status_code == 200
+    return card
+
+
+def execution(client, card):
+    return client.get(f"/api/v1/approvals/{card}").json()["execution"]
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_an_approved_press_waits_while_the_stop_is_being_saved(talk, monkeypatch, saved):  # noqa: F811
+    """승인받은 일이 결제 버튼을 누르기 바로 전일 때 멈추라고 했다. 저장하지 못했어도 누르지 않는다."""
+    client, _, _ = talk([tool_reply("press"), text_reply("끝")], [text_reply("끝")])
+    began, pressed, press = add_press(client)
     first = say(client, "주문해 줘")
-    decide(client, wait_for_task(client, first["task_id"], "waiting_approval")["approval_id"], "approve")
+    card = approve_press(client, first["task_id"])
     until(lambda: began)
     saving, gate = saving_slowly(client, monkeypatch, saved)
     stop(client, first["task_id"])
     until(lambda: saving)
-    client.portal.call(_release, ready)
+    press()
     time.sleep(0.3)
-    assert pressed == []
+    assert (pressed, execution(client, card)) == ([], "started")
     client.portal.call(_release, gate)
-    wait_for_task(client, first["task_id"], "canceled" if saved else "completed")
-    assert len(pressed) == (0 if saved else 1)
+    task = wait_for_task(client, first["task_id"], "canceled" if saved else "failed")
+    assert (pressed, execution(client, card)) == ([], "failed")
     if saved:
         assert last_said(client) == "멈췄습니다. 하지 못한 일: press."
+    else:
+        assert "저장하지 못해 누르지 않았습니다" in task["error"]
+        assert last_said(client) == "끝\n\n[실행 기록]\n⚠️ press: 실패 - 저장하지 못해 누르지 않았습니다"
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_a_stop_that_could_not_be_saved_before_the_press_is_not_forgotten(talk, monkeypatch, again):  # noqa: F811
+    """누를 차례가 되기 전에 저장이 이미 실패했다. 그사이 또 멈추라고 해서 그것을 저장하는 중일 수도 있다."""
+    client, _, _ = talk([tool_reply("press"), text_reply("끝")], [text_reply("끝")])
+    began, pressed, press = add_press(client)
+    first = say(client, "주문해 줘")
+    approve_press(client, first["task_id"])
+    until(lambda: began)
+    saving, gate = saving_slowly(client, monkeypatch, saved=False)
+    client.portal.call(_release, gate)
+    with pytest.raises(RuntimeError):
+        cancel(client, first["task_id"])
+    if again:
+        client.portal.call(gate.clear)
+        stop(client, first["task_id"])
+        until(lambda: len(saving) == 2)
+    press()
+    client.portal.call(_release, gate)
+    wait_for_task(client, first["task_id"], "failed")
+    assert pressed == []
+
+
+def test_a_press_approved_after_a_failed_stop_is_pressed(talk, monkeypatch):  # noqa: F811
+    """멈추지 못한 것을 알고 카드를 다시 승인했으면 누른다."""
+    client, _, _ = talk([tool_reply("press"), tool_reply("press"), text_reply("끝")], [text_reply("끝")])
+    began, pressed, press = add_press(client)
+    first = say(client, "주문해 줘")
+    approve_press(client, first["task_id"])
+    until(lambda: began)
+    _, gate = saving_slowly(client, monkeypatch, saved=False)
+    client.portal.call(_release, gate)
+    with pytest.raises(RuntimeError):
+        cancel(client, first["task_id"])
+    press()
+    approve_press(client, first["task_id"])
+    wait_for_task(client, first["task_id"], "completed")
+    assert (len(began), len(pressed)) == (2, 1)
+
+
+@pytest.mark.parametrize("limit", ["save", "action"])
+def test_a_press_does_not_wait_long_for_the_stop_to_be_saved(talk, monkeypatch, limit):  # noqa: F811
+    """저장이 오래 걸리면 기다리기를 그만둔다. 일의 제한 시간이 먼저 지나 '미확인' 이 되면 안 된다."""
+    seconds = 180 if limit == "save" else 3
+    client, _, _ = talk([tool_reply("press"), text_reply("끝")], [text_reply("끝")], agent_max_seconds=seconds)
+    if limit == "save":
+        monkeypatch.setattr(main, "STOP_SAVE_SECONDS", 0.1)
+    began, pressed, press = add_press(client)
+    first = say(client, "주문해 줘")
+    card = approve_press(client, first["task_id"])
+    until(lambda: began)
+    saving, gate = saving_slowly(client, monkeypatch, saved=False)
+    stop(client, first["task_id"])
+    until(lambda: saving)
+    press()
+    until(lambda: execution(client, card) != "started")
+    assert (pressed, execution(client, card)) == ([], "failed")
+    client.portal.call(_release, gate)
+    wait_for_task(client, first["task_id"], "failed")
+
+
+def test_a_press_that_was_not_made_is_not_unsure_when_that_is_not_recorded_either(talk, monkeypatch):  # noqa: F811
+    """멈추라는 것을 저장하지 못한 저장소는 누르지 않았다는 것도 적지 못한다. 그래도 이미 됐을 수 있다고 알리지 않는다."""
+    client, _, _ = talk([tool_reply("press"), text_reply("끝")], [text_reply("끝")])
+    began, pressed, press = add_press(client)
+    first = say(client, "주문해 줘")
+    approve_press(client, first["task_id"])
+    until(lambda: began)
+    _, gate = saving_slowly(client, monkeypatch, saved=False)
+    client.portal.call(_release, gate)
+    with pytest.raises(RuntimeError):
+        cancel(client, first["task_id"])
+
+    async def down(*args):
+        raise RuntimeError("저장소가 답하지 않는다")
+
+    monkeypatch.setattr(client.app.state.runtime.store, "finish_execution", down)
+    press()
+    task = wait_for_task(client, first["task_id"], "failed")
+    assert pressed == [] and "저장하지 못해 누르지 않았습니다" in task["error"]
+    assert last_said(client) == "끝\n\n[실행 기록]\n⚠️ press: 실패 - 저장하지 못해 누르지 않았습니다"
 
 
 def test_an_approved_action_that_did_not_begin_before_the_stop_is_not_done(talk, monkeypatch):  # noqa: F811
