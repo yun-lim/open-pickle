@@ -359,19 +359,66 @@ def test_a_job_that_is_already_ending_gives_its_result_instead(assistant, monkey
     monkeypatch.setattr(main, "_finish_job", slow)
     monkeypatch.setattr(jobs_module, "ENDING_SECONDS", 5.0 if ends else 0.05)
 
-    async def release_soon():
-        asyncio.get_running_loop().call_later(0.3, gate.set)
+    async def release():
+        gate.set()
 
+    background = client.app.state.runtime.jobs
+    ended_first = background._ended_first
+
+    async def waiting(job):
+        if ends:
+            asyncio.get_running_loop().call_later(0.1, gate.set)
+        return await ended_first(job)
+
+    monkeypatch.setattr(background, "_ended_first", waiting)
     conversation_id = ask(client)
     wait_for_call(held)
-    if ends:
-        client.portal.call(release_soon)
     ask(client, "비용이 제일 중요해", conversation_id)
     said = sent[-1]["messages"][-1]["content"]
     assert ("끝난 결과: " in said and "나래가 낫습니다" in said) == ends
     assert ("다시 말해 달라고" in said) != ends
-    client.portal.call(release_soon)
+    client.portal.call(release)
     wait_for_job(client, "completed")
+
+
+@pytest.mark.parametrize(
+    ("ends", "said"),
+    [
+        ("completed", f"끝난 결과: {HEAD}\n\n나래가 낫습니다"),
+        ("failed", "끝난 결과: 1초"),
+        ("canceled", "그런 id 가 없습니다"),
+    ],
+)
+def test_a_job_that_ended_just_before_gives_its_result_too(assistant, monkeypatch, ends, said):
+    """대화의 모델이 조건을 바꾸기로 고르는 사이에 일이 끝날 수 있다."""
+    client, sent, _ = assistant(
+        [START, STARTED, tool_reply("late"), text_reply("네")],
+        [text_reply("나래가 낫습니다") if ends == "completed" else tool_reply("slow")],
+        job_max_seconds=1 if ends == "failed" else 60,
+    )
+    background, (began, _) = client.app.state.runtime.jobs, add_gate(client)
+    gate, finish = asyncio.Event(), main._finish_job
+
+    async def slowly(*args, **kwargs):
+        began.append("finish")
+        await gate.wait()
+        await finish(*args, **kwargs)
+
+    async def late(arguments):
+        (job,) = background.unfinished()
+        if ends == "canceled":
+            await background.cancel({"job_id": job.id})
+        gate.set()
+        while background.unfinished():
+            await asyncio.sleep(0.01)
+        return await background.change({"job_id": job.id, "change": CHANGED})
+
+    monkeypatch.setattr(main, "_finish_job", slowly)
+    add_tool(client, "late", late)
+    conversation_id = ask(client)
+    wait_for_call(began)
+    ask(client, "비용이 제일 중요해", conversation_id)
+    assert said in sent[-1]["messages"][-1]["content"]
 
 
 def test_a_change_that_could_not_be_done_is_told(assistant):

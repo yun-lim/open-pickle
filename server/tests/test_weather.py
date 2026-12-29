@@ -8,20 +8,25 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import date, timedelta
+from dataclasses import replace
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
 
+from app.approvals import receipt
 from app.config import Settings
+from app.router import ToolSpec
 from app.schemas import RiskLevel
-from app.tools.registry import ToolError, build_default_registry
+from app.tools.registry import Tool, ToolError, ToolOutcome, ToolRegistry, build_default_registry
 from app.tools.weather import (
     MAX_LOCATION_CHARS,
     WeatherClient,
     WeatherError,
     build_weather_tool,
     describe_weather,
+    found_elsewhere,
 )
 
 from .conftest import make_client  # noqa: F401
@@ -598,6 +603,108 @@ async def test_query_whose_words_do_not_all_match_fails_with_candidates():
     assert "후보: " in message and "시/도+구/동" in message
     assert "광주광역시" in message
     assert fake.forecast_requests() == []
+
+
+def city(name, province, population, **more):
+    return {**SEOUL, "name": name, "admin1": province, "population": population, **more}
+
+
+# 실제 Open-Meteo 처럼 구는 없고, 시는 정식 이름으로만 찾히며, '중구' 는 다른 시의 마을을 돌려준다.
+CITIES = {
+    "서울특별시": [SEOUL],
+    "부산": [city("부산", "충청북도", None, admin2="충주시")],
+    "부산광역시": [city("부산광역시", "부산광역시", 3285147)],
+    "중구": [city("중구", "경기도", None, admin2="김포시", admin3="통진면")],
+    "대구": [city("대구", "전라남도", None, admin2="순천시")],
+    "대구광역시": [city("대구광역시", "대구광역시", 2365523)],
+    "광주시": [city("광주시", "경기도", 81780, admin2="광주시")],
+    "광주광역시": [GWANGJU_METRO],
+    "수원시": [city("수원시", "경기도", 1234582, admin2="수원시")],
+}
+
+
+@pytest.mark.parametrize(
+    ("asked", "found", "missing"),
+    [
+        ("부산 중구", "부산광역시", "중구"),
+        ("부산시 중구", "부산광역시", "중구"),
+        ("서울 강남구 역삼동", "서울특별시", "강남구 역삼동"),
+        ("대구 북구", "대구광역시", "북구"),
+        ("광주 서구", "광주광역시", "서구"),
+        ("광주시 서구", "광주광역시", "서구"),
+        ("수원시 영통구", "수원시", "영통구"),
+        ("경기도 수원시 영통구", "수원시", "영통구"),
+    ],
+)
+async def test_a_district_missing_from_the_place_data_uses_its_city_and_says_so(asked, found, missing):
+    data = await make_weather(FakeOpenMeteo(CITIES)).get_weather(asked)
+    assert (data["requested_location"], data["location"]["name"]) == (asked, found)
+    assert f"({missing})" in data["location_note"] and f"{found} 기준" in data["location_note"]
+
+
+@pytest.mark.parametrize(
+    "asked", ["중구 어딘가", "경기도 영통구", "전라남도 광주 서구", "서울 대구", "충주 중구", "부산 서면"]
+)
+async def test_a_district_without_a_clear_city_is_not_guessed(asked):
+    fake = FakeOpenMeteo(CITIES)
+    with pytest.raises(WeatherError):
+        await make_weather(fake).get_weather(asked)
+    assert fake.forecast_requests() == []
+
+
+@pytest.mark.parametrize(
+    ("asked", "found"),
+    [("서울시", "서울특별시"), ("서울시 봉천동", "봉천동"), ("서울특별시 관악구 봉천동", "봉천동")],
+)
+async def test_a_city_is_found_by_the_name_people_use(asked, found):
+    bongcheon = city("봉천동", "서울특별시", None, admin2="관악구")
+    data = await make_weather(FakeOpenMeteo({**CITIES, "봉천동": [bongcheon]})).get_weather(asked)
+    assert data["location"]["name"] == found and "location_note" not in data
+
+
+NAVER = "https://search.naver.com/search.naver?query="
+
+
+@pytest.mark.parametrize(
+    ("name", "arguments", "content", "found"),
+    [
+        ("browser_open_url", {"url": f"{NAVER}%EB%B6%80%EC%82%B0+%EC%A4%91%EA%B5%AC+%EB%82%A0%EC%94%A8"}, "부산 중구 맑음 현재 온도 -7°", True),
+        ("browser_visit", {"url": f"{NAVER}부산+중구+날씨"}, "부산광역시 중구 대청동 현재 온도 7.1 °", True),
+        # 열었지만 기온이 없거나, 날씨 칸 없이 블로그만 나왔거나, 다른 곳의 화면이거나, 그곳의 다른 것을 찾았다.
+        ("browser_open_url", {"url": f"{NAVER}부산+중구+날씨"}, "부산 중구 날씨 옷차림. 1월 평균 기온은 최저 4℃~최고 13도", False),
+        ("browser_open_url", {"url": f"{NAVER}부산+중구+날씨"}, "부산 중구 페이지를 표시할 수 없습니다", False),
+        ("browser_open_url", {"url": f"{NAVER}부산+중구+날씨"}, "서울특별시 중구 현재 온도 7°", False),
+        ("browser_open_url", {"url": f"{NAVER}대구+중구+날씨"}, "대구 중구 7° 부산 9°", False),
+        ("browser_open_url", {"url": f"{NAVER}부산+중구+맛집"}, "부산 중구 맛집. 날씨 좋은 날 소주 16도", False),
+        # 검색 요약과 메일에는 지난 기온이 흔하다.
+        ("web_search", {"query": "부산 중구 날씨"}, "부산 중구 날씨. 12월 18일~27일 예보, 낮 7℃까지", False),
+        ("mail_search", {"query": "부산 중구 날씨"}, "부산 중구 냉장고 온도 4도, 날씨와 무관", False),
+    ],
+)
+def test_a_failed_lookup_is_not_listed_when_another_tool_found_the_weather(name, arguments, content, found):
+    async def run(_arguments):
+        return ""
+
+    tools = ToolRegistry(
+        [
+            build_weather_tool(client=make_weather()),
+            *(Tool(ToolSpec(x, x), RiskLevel.LOW, run) for x in ("browser_open_url", "browser_visit", "web_search", "mail_search")),
+        ]
+    )
+    failed = ToolOutcome("get_weather", False, "후보가 없음", arguments='{"location": "부산시 중구"}')
+    other = ToolOutcome(name, True, content, arguments=json.dumps(arguments))
+    for outcomes in ([failed, other], [other, failed]):
+        assert receipt(outcomes, tools) == ("" if found else "[실행 기록]\n⚠️ 날씨 조회: 하지 못함")
+    assert receipt([failed, replace(other, ok=False)], tools).count("하지 못함") == 2
+
+
+def test_the_weather_of_another_day_does_not_hide_a_failed_lookup():
+    today = datetime.now(ZoneInfo("Asia/Seoul")).date()
+    page = ToolOutcome("browser_open_url", True, "서울 잠실 현재 온도 7°", arguments=json.dumps({"url": f"{NAVER}서울+잠실+날씨"}))
+    for day, found in ((None, True), (today, True), (today + timedelta(days=1), False), (today + timedelta(days=30), False)):
+        asked = {"location": "서울 잠실", **({"date": day.isoformat()} if day else {})}
+        failed = ToolOutcome("get_weather", False, "후보가 없음", arguments=json.dumps(asked))
+        assert found_elsewhere(failed, page) is found, day
 
 
 # --- 실패 처리 ---

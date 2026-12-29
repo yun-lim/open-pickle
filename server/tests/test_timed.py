@@ -153,6 +153,8 @@ def test_the_answer_to_a_question_carries_the_request_on():
 
     assert wants_alert("서울", after(ORDER, "어느 지역이에요?"))
     assert wants_alert("7시", after("매일 아침 날씨 알려 줘", "몇 시에 알려 드릴까요?"))
+    for said in ("8시로 해 줄래?", "저녁 9시쯤?", "내일 아침 7시 반?", "8시 어때?"):
+        assert wants_alert(said, after("매일 물 마시라고 알려 줘", "몇 시에 알려 드릴까요?")), said
     assert wants_alert("응", after("내일 비 와?", "네, 와요. 내일 아침 7시에 다시 알려 드릴까요?"))
     assert not wants_alert("응", after("날씨 알려 줘", "내일 날씨도 알려 드릴까요?"))
     assert not wants_alert("아니 됐어", after(ORDER, "어느 지역이에요?"))
