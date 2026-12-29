@@ -147,7 +147,7 @@ private func waiting(_ server: FakeServer, _ approvals: [String]) async -> ChatM
     let frame = stage.list.table.rect(ofRow: row)
     let edge = (stage.list.bounds.width - 712) / 2
     await stage.click(stage.list.table.convert(NSPoint(x: edge + 420, y: frame.maxY - 32), to: nil))
-    for _ in 0..<20 where !chat.approvals.isEmpty { await stage.settle(0.1) }
+    await stage.until { chat.approvals.isEmpty }
     #expect(server.requests("POST /approvals/ap1/decision").map { $0.body["decision"] } == [.string("approve")])
     #expect(chat.approvals.isEmpty)
 }
@@ -163,7 +163,7 @@ private func waiting(_ server: FakeServer, _ approvals: [String]) async -> ChatM
     server.on("GET /tasks/t1", #"{"id":"t1","conversation_id":"conv_main","kind":"chat","status":"running","steps":["로그인 부탁하기"],"created_at":"2026-12-29T04:59:00Z"}"#)
     let chat = await opened(server, [message("m1", "user", "지난주에 산 우산 어디쯤 왔어?", at: 299, task: "t1")])
     let stage = Stage(chat: chat)
-    for _ in 0..<30 where chat.bubbles.last?.live == nil { await stage.settle(0.1) }
+    await stage.until { chat.bubbles.last?.live != nil }
     await stage.settle()
     stage.picture("phone-cards")
     #expect(chat.bubbles.last?.live?.phase == .working)
@@ -195,7 +195,7 @@ private func waiting(_ server: FakeServer, _ approvals: [String]) async -> ChatM
     text.doCommand(by: #selector(NSResponder.insertNewline(_:)))
     #expect(text.string.isEmpty)
     #expect(!text.hasMarkedText())
-    await stage.settle(0.3)
+    await stage.until { !stage.chat.sending }
     #expect(server.requests("POST /chat/messages").map { $0.body["text"] } == [.string("안녕하세요")])
 
     // 조합하던 중에 전송 단추를 눌러도 마지막 글자까지 한 번만 간다.
@@ -204,7 +204,7 @@ private func waiting(_ server: FakeServer, _ approvals: [String]) async -> ChatM
     text.submit()
     #expect(text.string.isEmpty)
     #expect(!text.hasMarkedText())
-    await stage.settle(0.3)
+    await stage.until { !stage.chat.sending }
     #expect(server.requests("POST /chat/messages").map { $0.body["text"] } == [.string("안녕하세요"), .string("또 만나요")])
 }
 
@@ -240,11 +240,12 @@ private func waiting(_ server: FakeServer, _ approvals: [String]) async -> ChatM
     let field = try #require(stage.window.firstResponder as? NSTextView)
     #expect(field !== stage.composer)
     field.insertText("치과", replacementRange: NSRange(location: NSNotFound, length: 0))
-    await stage.settle(0.6)
+    await stage.until { !server.requests("POST /conversations/conv_main/messages/search").isEmpty }
+    await stage.settle(0.4)
     stage.picture("find")
     // Return 은 첫 결과로 가고, 찾기는 남아 있다.
     field.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-    await stage.settle(0.4)
+    await stage.until { stage.pane.awayFromEnd }
     stage.picture("find-opened")
     #expect(stage.pane.finding)
     let top = stage.list.scroll.contentView.bounds.minY
@@ -255,12 +256,44 @@ private func waiting(_ server: FakeServer, _ approvals: [String]) async -> ChatM
     #expect(server.requests("POST /chat/messages").isEmpty)
 
     stage.pane.cancel()
-    await stage.settle()
+    await stage.until { stage.window.firstResponder === stage.composer }
     #expect(!stage.pane.finding)
     #expect(stage.window.firstResponder === stage.composer)
     stage.list.goToEnd()
-    await stage.settle()
+    await stage.until { !stage.pane.awayFromEnd }
     #expect(!stage.pane.awayFromEnd && stage.list.follow)
+}
+
+@MainActor
+@Test func olderMessagesComeInWithoutMovingWhatIsRead() async throws {
+    let server = FakeServer()
+    let all = (0..<120).map { message("m\($0)", $0 % 2 == 0 ? "user" : "assistant", "\($0)번째 글입니다.\n\n- 한 줄\n- 두 줄", at: $0) }
+    server.on("GET /conversations/conv_main/messages") { request in
+        let end = Int(request.query["cursor"] ?? "") ?? 120
+        let next = end > 50 ? #","next_cursor":"\#(end - 50)""# : ""
+        return (200, #"{"items":[\#(all[max(end - 50, 0)..<end].joined(separator: ","))]\#(next)}"#)
+    }
+    let chat = ChatModel(api: server.api)
+    let stage = Stage(chat: chat)
+    await chat.receive(.message(ServerEvent(.ready, ts: "2026-12-29T05:00:00Z")))
+    await stage.settle()
+    let clip = stage.list.scroll.contentView
+    func top(_ id: String) throws -> CGFloat {
+        let row = try #require(stage.list.rows.firstIndex { $0.bubble?.id == id })
+        return stage.list.table.rect(ofRow: row).minY - clip.bounds.minY
+    }
+    let whole = Set((0..<120).map { "m\($0)" })
+    #expect(chat.bubbles.count == 50)
+    clip.setBoundsOrigin(NSPoint(x: 0, y: 40))
+    // 불러오는 줄 다음의 첫 글이 붙들린다.
+    let before = try top("m71")
+    await stage.until { stage.list.rows.contains { $0.bubble?.id == "m20" } }
+    #expect(try top("m71") == before)
+
+    clip.setBoundsOrigin(NSPoint(x: 0, y: 0))
+    await stage.until { stage.list.rows.contains { $0.bubble?.id == "m0" } }
+    #expect(Set(stage.list.rows.compactMap { $0.bubble?.id }) == whole)
+    #expect(server.requests("GET /conversations/conv_main/messages").count == 3)
 }
 
 // MARK: 파일
@@ -304,9 +337,11 @@ private func png(_ width: Int, _ height: Int) throws -> Data {
     stage.composer.submit()
     #expect(stage.composer.string == "이게 뭐야?", "다 올릴 때까지 보내지 않고 쓰던 글도 그대로다")
     stage.picture("draft-file")
-    await stage.settle(0.5)
-    stage.composer.submit()
-    await stage.settle(0.3)
+    await stage.until {
+        stage.composer.submit()
+        return stage.composer.string.isEmpty
+    }
+    await stage.until { !stage.chat.sending }
     let sent = server.requests("POST /chat/messages")
     #expect(sent.map { $0.body["file_ids"] } == [.array([.string("file_1")])])
     #expect(sent.map { $0.body["text"] } == [.string("이게 뭐야?")])
@@ -324,7 +359,8 @@ private func png(_ width: Int, _ height: Int) throws -> Data {
     let row = try #require(stage.list.rows.lastIndex { $0.key.hasSuffix("/files") })
     stage.window.contentView?.layoutSubtreeIfNeeded()
     let before = stage.list.table.rect(ofRow: row)
-    await stage.settle(0.6)
+    await stage.until { !server.requests("GET /files/f1").isEmpty }
+    await stage.settle(0.4)
     stage.picture("files")
     #expect(server.requests("GET /files/f1").count == 1)
     #expect(stage.list.table.rect(ofRow: row) == before)

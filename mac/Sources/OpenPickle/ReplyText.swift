@@ -249,6 +249,18 @@ final class SelectableText: NSTextView {
     }
 
     private var kept: NSTextStorage?
+    private var resizing = false
+
+    /// NSTextView 는 크기가 바뀔 때마다 자기가 보이게 목록을 옮긴다. 그대로 두면 읽던 자리가 움직인다.
+    override func setFrameSize(_ size: NSSize) {
+        // 안에서 한 번 더 불린다.
+        let already = resizing
+        resizing = true
+        super.setFrameSize(size)
+        resizing = already
+    }
+
+    override func scrollToVisible(_ rect: NSRect) -> Bool { !resizing && super.scrollToVisible(rect) }
 
     func show(_ text: NSAttributedString) {
         guard let storage = textStorage, !storage.isEqual(to: text) else { return }

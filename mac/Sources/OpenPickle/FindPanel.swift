@@ -12,7 +12,7 @@ struct FindPanel: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(Color.ink(Ink.secondary))
-                TextField("지난 글 찾기", text: Binding(get: { find.query }, set: find.search))
+                TextField("지난 글 찾기", text: Binding(get: { find.query }, set: { find.search($0) }))
                     .textFieldStyle(.plain).type(.user).focused($typing)
                     .onSubmit(openSelected)
                     .onKeyPress(.downArrow) { move(1) }

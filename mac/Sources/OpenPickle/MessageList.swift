@@ -89,6 +89,8 @@ final class MessageListView: NSView, NSTableViewDataSource, NSTableViewDelegate 
     /// 스크롤하는 손이 멈추면 보일 카드.
     private var wantedCard: String?
     private var loading = false
+    /// 붙일 글의 크기를 먼저 재는 중.
+    private var measuring: Task<Void, Never>?
     private var laidOut = CGSize.zero
     private var ticking: Timer?
 
@@ -140,12 +142,33 @@ final class MessageListView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         } onChange: { [weak self] in
             DispatchQueue.main.async { self?.watch() }
         }
-        show(next.rows, sent: next.sent)
+        update(next.rows, sent: next.sent)
+    }
+
+    /// 앞의 대화가 한꺼번에 붙으면 크기를 조금씩 먼저 재고 보인다. 한 번에 재면 그동안 스크롤이 멈춘다.
+    private func update(_ next: [ListRow], sent: Int) {
+        let fresh = rows.isEmpty || sent != sentSeen ? [] : next.filter { heights[$0.key] == nil }
+        guard fresh.count > 8 else { return show(next, sent: sent) }
+        measuring?.cancel()
+        measuring = Task { [weak self] in
+            var began = CACurrentMediaTime()
+            for row in fresh {
+                guard let self else { return }
+                _ = height(row)
+                guard CACurrentMediaTime() - began > 0.003 else { continue }
+                try? await Task.sleep(for: .milliseconds(5))
+                if Task.isCancelled { return }
+                began = CACurrentMediaTime()
+            }
+            self?.refresh()
+        }
     }
 
     private func refresh() { show(listRows(chat, open: open, found: found), sent: chat.sent) }
 
     private func show(_ next: [ListRow], sent: Int) {
+        measuring?.cancel()
+        measuring = nil
         let anchor = firstVisible()
         let seesCard = seesCard()
         let old = rows
@@ -326,7 +349,7 @@ final class MessageListView: NSView, NSTableViewDataSource, NSTableViewDelegate 
 
     /// 앞의 글이나 빈 곳에 가까워지면 미리 불러온다. 툴 기록만 있어 보일 글이 없는 쪽이면 이어서 더 불러온다.
     private func preload() {
-        guard !loading, scroll.contentView.bounds.height > 0 else { return }
+        guard !loading, measuring == nil, scroll.contentView.bounds.height > 0 else { return }
         let visible = table.rows(in: scroll.contentView.bounds)
         guard visible.length > 0 else { return }
         let gap = rows.firstIndex { $0.key == ChatRow.skipped.key }
@@ -342,8 +365,9 @@ final class MessageListView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         loading = true
         Task { [weak self, chat] in
             await work(chat)
-            self?.loading = false
-            self?.refresh()
+            guard let self else { return }
+            loading = false
+            update(listRows(chat, open: open, found: found), sent: chat.sent)
         }
     }
 

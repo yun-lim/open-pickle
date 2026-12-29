@@ -34,6 +34,9 @@ final class Stage {
         window.contentView?.layoutSubtreeIfNeeded()
     }
 
+    /// `ready` 가 될 때까지 기다린다. 느린 기계에서도 같게 길게는 10초까지 본다.
+    func until(_ ready: () -> Bool) async { for _ in 0..<200 where !ready() { await settle(0.05) } }
+
     /// 지금 보이는 글들.
     var texts: [SelectableText] {
         (0..<list.rows.count).compactMap { (list.table.view(atColumn: 0, row: $0, makeIfNecessary: false) as? TextCell)?.text }

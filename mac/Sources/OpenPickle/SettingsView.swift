@@ -86,7 +86,7 @@ private struct OpenSection: View {
 
     var body: some View {
         Section {
-            Toggle("로그인할 때 열기", isOn: Binding(get: { atLogin }, set: change))
+            Toggle("로그인할 때 열기", isOn: Binding(get: { atLogin }, set: { change($0) }))
             if let problem { Text(problem).foregroundStyle(Color.ink(Ink.danger)) }
             Toggle("메뉴 막대에 보이기", isOn: $app.inMenuBar)
         }
