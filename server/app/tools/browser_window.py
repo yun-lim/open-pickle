@@ -160,7 +160,7 @@ class Window:
     backs: int = 0
     # '이 사이트에서 찾아보기'를 승인받은 태스크와 페이지와 사이트(look_around)
     looking: tuple[str | None, Any, str] | None = field(default=None, repr=False)
-    # 결제 화면이 떴거나 누구인지 적어, 찾아보기를 승인받지 않고 누를 때마다 묻는 사이트
+    # 글을 적었거나, 약속이 될 것을 승인받았거나, 결제 화면이 떠서 찾아보기 없이 누를 때마다 묻는 사이트
     guarded: set[str] = field(default_factory=set)
     # 폼을 다시 보내도 되는지 화면을 보고 있는 사용자에게 묻는 것. 비서가 혼자 쓰는 창이면 없다.
     sends_again: Callable[[asyncio.Future[None]], Awaitable[bool]] | None = field(default=None, repr=False)
@@ -301,12 +301,14 @@ class Window:
     def _on_frame(self, frame: Any) -> None:
         """프레임이 다른 페이지로 갔다. 이동을 일으키고 곧바로 떠난 프레임도 남긴다."""
         top = _host(frame.page.url)
-        if self.looking is not None:
+        if takes_payment(frame.url):
+            # 누른 사이트에서 옮겨 왔거나, 그 사이트가 창이나 프레임으로 띄웠다.
+            hosts = {*self.trail, _host(self.opened), *(_host(page.url) for page in self.context.pages)}
+            self.guarded |= {site_of(host) for host in hosts if host}
+            self.looking = None
+        elif self.looking is not None:
             _, page, site = self.looking
-            pays = takes_payment(frame.url)
-            if pays:
-                self.guarded.add(site)
-            if pays or page is not frame.page or (frame.parent_frame is None and site_of(top) != site):
+            if page is not frame.page or (frame.parent_frame is None and site_of(top) != site):
                 self.looking = None
         moved = [frame] if frame.parent_frame else frame.page.frames[1:]
         hosts = {host for f in moved if (host := _host(f.url)) and not self.same_site(host, top)}

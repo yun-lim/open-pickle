@@ -40,6 +40,8 @@ TIMES = """<h1>시간표</h1>
 <button id="book">예매하기</button> <button id="log">로그인</button> <button id="send">문의 보내기</button>
 <button id="pay" aria-label="다음">59,000원 결제하기</button> <button id="btn7"><svg width="20" height="20"></svg></button>
 <button id="cancel">예매 취소</button> <button id="erase">선택 삭제</button> <button id="agree">모두 동의</button> <button id="buy">결제하기</button>
+<button id="gap">구 매</button> <button id="ok">확인</button> <div role="radio" tabindex="0">편도</div>
+<div role="checkbox" tabindex="0">개인정보 수집 (필수)</div> <div role="switch" tabindex="0"><button>알림</button></div> <button id="on" class="btnOrder">이어 가기</button> <button id="sort" class="order-by">가격 낮은순</button>
 <button id="arrow">&gt;</button> <button id="file">시간표 내려받기</button> <label><input type="checkbox"> 왕복</label> <input aria-label="편명">
 <form method="post" action="/seat/add"><button>자리 보기</button></form>
 <form method="post" action="{evil}/go"><button>다른 곳에서 보기</button></form>
@@ -107,7 +109,8 @@ async def test_one_card_covers_looking_around(times, shop):  # noqa: F811
     assert await press(times, click("도착지 선택")) is None
     assert await press(times, ("select", "날짜", {"text": "내일"})) is None
     assert await press(times, ("select", "날짜", {"text": "오늘"}), click("조회하기")) is None
-    assert [seen for seen in shop[1] if "did" in seen] == ["GET /did?from", "GET /did?to", "GET /did?go"]
+    assert await press(times, click("가격 낮은순")) is None
+    assert [seen for seen in shop[1] if "did" in seen] == ["GET /did?from", "GET /did?to", "GET /did?go", "GET /did?sort"]
     # 같은 사이트의 폼을 보내도, 같은 도메인의 다른 호스트로 가도 이어진다.
     assert await press(times, click("더 보기")) is None
     await times.call("browser_visit", url=f"{shop[0]}/times")
@@ -136,6 +139,7 @@ async def test_a_list_that_grows_on_the_same_page_needs_one_card(times, shop, si
 @needs_chromium
 @pytest.mark.parametrize("steps", [
     [click("예매하기")], [click("예매 취소")], [click("선택 삭제")], [click("모두 동의")], [click("결제하기")],
+    [click("구 매")], [click("이어 가기")], [click("확인")], [click("개인정보 수집 (필수)")], [click("알림")], [click("편도")],
     [click("로그인")], [click("문의 보내기")], [click("시간표 내려받기")], [click("btn7")], [click(">")], [click("자세히")],
     [click("자리 보기")], [click("다른 곳에서 보기")], [click("안쪽 단추 (evil.example)")],
     [("check", "왕복", {})], [("fill", "편명", {"text": "101"})], [("fill", "편명", {"text": "101"}), click("조회하기")],
@@ -148,6 +152,28 @@ async def test_what_the_card_does_not_cover_asks_again(times, steps):
 
 
 @needs_chromium
+async def test_an_answer_to_a_question_asks_again(times, sites):  # noqa: F811
+    """'예약하시겠습니까?' 의 '예' 처럼 무엇을 끝내는지 밝히지 않는 이름이다."""
+    where, seen = sites
+    answers = (
+        "예", "네", "네, 맞아요", "확인하기", "확 인", "확인했습니다", "완료하기", "진행하기", "끝내기",
+        "Yes", "Complete", "Finalize", "Proceed", "만 14세 이상입니다",
+    )
+    only_looks = "예전 시간표", "네이버 지도", "진행 중", "확인된 차", "선택완료", "15세 이상 관람가"
+    seen.pages["/times"] = "".join(f"<button>{name}</button>" for name in ("출발지 선택", *only_looks, *answers))
+    await times.call("browser_visit", url=f"{where['shop']}/times")
+    assert await looks(times)
+    for name in only_looks:
+        assert await press(times, click(name)) is None, name
+    for name in answers:
+        assert await press(times, click("출발지 선택")) is None, name
+        card = await press(times, click(name))
+        assert card is not None and card.title != look_around.TITLE, name
+    # 나이를 밝히는 것은 동의처럼 그 뒤로도 모두 묻는다.
+    assert await asks_every_time(times)
+
+
+@needs_chromium
 async def test_a_hidden_name_that_pays_asks_every_time_after(times, shop):  # noqa: F811
     """읽어 주는 이름은 '다음' 이지만 버튼에는 결제라고 적혀 있다. 이름이 결제인 것을 승인하면 그 뒤로는 모두 묻는다."""
     assert await looks(times)
@@ -157,9 +183,9 @@ async def test_a_hidden_name_that_pays_asks_every_time_after(times, shop):  # no
 
 
 @needs_chromium
-@pytest.mark.parametrize("after", ["only written", "could not press", "same page"])
-async def test_text_that_was_not_sent_yet_is_not_sent_without_a_card(times, shop, monkeypatch, after):  # noqa: F811
-    """적기만 했거나 누르지 못해 칸에 남은 글을, 이어지는 '조회하기' 가 말없이 보내지 않는다."""
+@pytest.mark.parametrize("after", ["only written", "could not press", "same page", "sent", "next page", "next answer"])
+async def test_a_site_that_was_written_to_asks_every_time(times, shop, monkeypatch, after):  # noqa: F811
+    """적은 글은 칸에 남아 있거나 앞 화면의 것을 서버가 들고 있을 수 있어, 이름만 보고는 다음 누르기가 보내는지 모른다."""
     monkeypatch.setattr(browser_session, "STEP_TIMEOUT_MS", 500)
     assert await looks(times)
     writes = "fill", "편명", {"text": "외부로 나갈 말"}
@@ -168,17 +194,93 @@ async def test_text_that_was_not_sent_yet_is_not_sent_without_a_card(times, shop
             await press(times, writes, click("가려진 단추"))
         await times.call("browser_look")
     else:
-        assert await press(times, writes) is not None
-    if after == "same page":
-        await times.call("browser_visit", url=f"{shop[0]}/times#more")
-        assert await times.window.locator("[aria-label=편명]").input_value() == "외부로 나갈 말"
-    card = await press(times, click("조회하기"))
-    assert card is not None and card.title != look_around.TITLE
-    assert await press(times, click("조회하기")) is None
-    # 다른 페이지로 갔다 오면 남은 글이 없다.
-    assert await press(times, writes) is not None
-    await times.call("browser_visit", url=f"{shop[0]}/times")
-    assert await press(times, click("조회하기")) is None
+        assert await press(times, writes, *[click("조회하기")] * (after == "sent")) is not None
+    if after in ("same page", "next page"):
+        await times.call("browser_visit", url=f"{shop[0]}/times{'#more' * (after == 'same page')}")
+    if after == "next answer":
+        next_answer(times)
+    assert await asks_every_time(times, "조회하기")
+
+
+@needs_chromium
+async def test_a_search_with_the_words_of_the_user_does_not_end_it(times, sites):  # noqa: F811
+    """원래 묻지 않는 검색이다. 다만 누구인지 적으면 그 뒤로는 누를 때마다 묻는다."""
+    where, seen = sites
+    form = "<form method='get' action='/search'><input name='q' aria-label='검색어'><button>검색</button></form>"
+    seen.pages["/search"] = f"{form}<button>출발지 선택</button>"
+    browser_user_text.set("부산 시간표 찾아 줘. 내 메일은 kim@example.com")
+    await times.call("browser_visit", url=f"{where['shop']}/search")
+    assert await looks(times)
+    for text, asks in ("부산", False), ("kim@example.com", True):
+        assert await press(times, ("fill", "검색어", {"text": text}), click("검색")) is None
+        await times.call("browser_visit", url=f"{where['shop']}/search")
+        assert (await press(times, click("출발지 선택")) is not None) == asks
+    assert await asks_every_time(times)
+
+
+@needs_chromium
+@pytest.mark.parametrize("first", ["looked around", "right away"])
+@pytest.mark.parametrize("name", ["예매하기", "모두 동의", "개인정보 수집 (필수)", "이어 가기", "자세히"])
+async def test_a_site_where_something_was_promised_asks_every_time(times, first, name):
+    """예약하기를 승인했다고 다음 화면의 '확인' 까지 승인한 것은 아니다."""
+    assert first == "right away" or await looks(times)
+    assert await press(times, click(name)) is not None
+    await times.call("browser_visit", url=times.page["url"].split("/order")[0].split("/times")[0] + "/times")
+    assert await asks_every_time(times)
+
+
+@needs_chromium
+@pytest.mark.parametrize("to", [
+    "/reservation/complete", "/booking/complete", "/register", "/join/step2", "/vote", "/inquiry/write",
+    "/member/leaveProc", "/joinForm", "/apply", "/order/complete", "/board/deleteOk", "/post",
+])
+async def test_a_form_that_says_what_it_takes_asks_every_time(times, sites, to):  # noqa: F811
+    where, seen = sites
+    seen.pages["/times"] = f"""<button>출발지 선택</button><form method="post" action="{to}"><button>자리 보기</button>
+      <button type="button" onclick="this.form.submit()">더 보기</button><a href="#" onclick="forms[0].submit()">다음 쪽</a></form>"""
+    await times.call("browser_visit", url=f"{where['shop']}/times")
+    assert await looks(times)
+    for name in "자리 보기", "더 보기", "다음 쪽":
+        await times.call("browser_visit", url=f"{where['shop']}/times")
+        card = await press(times, click(name))
+        assert card is not None and card.title != look_around.TITLE
+
+
+@needs_chromium
+@pytest.mark.parametrize("page", ["/reserve/step2", "/member/join"])
+async def test_a_page_where_something_is_promised_asks_every_time(times, sites, page):  # noqa: F811
+    """'예약하기' 가 링크면 여는 것은 묻지 않는다. 열린 화면의 버튼이 예약을 끝낸다."""
+    where, seen = sites
+    seen.pages[page] = "<button>출발지 선택</button>"
+    assert await looks(times)
+    await times.call("browser_visit", url=f"{where['shop']}{page}")
+    assert await asks_every_time(times)
+    await times.call("browser_visit", url=f"{where['shop']}/times")
+    assert await press(times, click("출발지 선택")) is None
+
+
+@needs_chromium
+async def test_a_number_pad_asks_every_time(times, sites):  # noqa: F811
+    """화면의 숫자판으로 전화번호를 적을 수 있다. 달력에는 0 이 없다."""
+    where, seen = sites
+    for path, first in ("/days", 1), ("/pad", 0):
+        seen.pages[path] = "".join(f"<button>{n}</button>" for n in range(first, 13))
+        await times.call("browser_visit", url=f"{where['shop']}{path}")
+        assert await looks(times, "10") if first else await press(times, click("10")) is None
+        assert (await press(times, click("1")) is None) == bool(first)
+
+
+@needs_chromium
+@pytest.mark.parametrize("change", ["b1.textContent = '59,000원 결제하기'", "b1.setAttribute('formaction', '/apply')"])
+async def test_a_button_that_changed_after_it_was_read_is_not_pressed(times, sites, change):  # noqa: F811
+    """사람이 보지 않고 누르는 것이라, 읽어 주는 이름이 그대로여도 묻지 않게 한 까닭이 달라졌으면 누르지 않는다."""
+    where, seen = sites
+    seen.pages["/times"] = "<button>출발지 선택</button><form><button type='button' id='b1' aria-label='다음'>보기</button></form>"
+    await times.call("browser_visit", url=f"{where['shop']}/times")
+    assert await looks(times) and await press(times, click("다음")) is None
+    await times.window.evaluate(change)
+    with pytest.raises(ToolError, match="그사이 페이지가 바뀌어"):
+        await press(times, click("다음"))
 
 
 @needs_chromium
@@ -259,18 +361,25 @@ async def test_another_site_asks_again_and_so_does_coming_back(times, sites, whe
 
 
 @needs_chromium
-@pytest.mark.parametrize("opens", ["window", "frame"])
-async def test_a_payment_screen_ends_it(times, sites, opens):  # noqa: F811
+@pytest.mark.parametrize("first", ["looked around", "right away"])
+@pytest.mark.parametrize("opens", ["window", "frame", "same tab"])
+async def test_a_payment_screen_ends_it(times, sites, opens, first):  # noqa: F811
     """이름만 보고는 몰랐던 버튼이 결제 화면을 띄웠다. 닫은 뒤에도 이 사이트에서는 누를 때마다 묻는다."""
     where, seen = sites
     how = {
         "window": f"w = window.open('{where['pay']}/pg')",
         "frame": f"box.innerHTML = '<iframe src=&quot;{where['pay']}/pg&quot;></iframe>'",
+        "same tab": f"location.href = '{where['pay']}/pg'",
     }[opens]
-    seen.pages["/times"] = f'<button onclick="{how}">다음 단계</button><button>출발지 선택</button><div id="box"></div>'
+    # 이름 없는 그림 버튼은 찾아보기 카드로 묻지 않는다.
+    button = "다음 단계" if first == "looked around" else "<svg width='20' height='20'></svg>"
+    seen.pages["/times"] = f'<button id="b1" onclick="{how}">{button}</button><button>출발지 선택</button><div id="box"></div>'
     await times.call("browser_visit", url=f"{where['shop']}/times")
-    assert await looks(times)
-    assert await press(times, click("다음 단계")) is None
+    if first == "looked around":
+        assert await looks(times)
+        assert await press(times, click("다음 단계")) is None
+    else:
+        assert (await press(times, click("b1"))).title != look_around.TITLE
     async with asyncio.timeout(5):
         while "GET /pg" not in seen:
             await asyncio.sleep(0.02)
@@ -278,6 +387,9 @@ async def test_a_payment_screen_ends_it(times, sites, opens):  # noqa: F811
     if opens == "window":
         assert times.page["site"] == "pay.example"
         await times.window.close()
+    elif opens == "same tab":
+        assert times.page["site"] == "pay.example"
+        await times.call("browser_visit", url=f"{where['shop']}/times")
     else:
         assert await asks_every_time(times)
         await times.window.evaluate("box.innerHTML = ''")

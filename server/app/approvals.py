@@ -307,7 +307,7 @@ def receipt(outcomes: list[ToolOutcome], tools: ToolRegistry) -> str:
             return f"⚠️ {o.unasked}"
         return f"⚠️ {tools.title(o.name)}: {'일부는 ' if o.name in worked else ''}{_why_not(o)}"
 
-    lines += dict.fromkeys(map(undone, _not_done(outcomes)))
+    lines += dict.fromkeys(map(undone, _not_done(outcomes, tools)))
     return RECEIPT_HEADER + "\n" + "\n".join(lines) if lines else ""
 
 
@@ -322,11 +322,11 @@ def without_unasked(result: str) -> str:
     return "\n".join(line for line in result.splitlines() if not line.endswith(UNASKED)).strip()
 
 
-def _not_done(outcomes: list[ToolOutcome]) -> list[ToolOutcome]:
+def _not_done(outcomes: list[ToolOutcome], tools: ToolRegistry) -> list[ToolOutcome]:
     """승인 없이 부른 것 중 끝내 하지 못한 것.
 
-    찾거나 읽는 툴은 한 곳이 안 되면 다른 곳을 보므로 한 번이라도 됐으면 뺀다. 바꾸는 툴은 다른 것이 됐다고
-    실패를 숨기지 않게, 같은 것을 다시 해서 됐을 때만 뺀다. 승인하지 않은 것과 됐는지 모르는 것은 언제나 남긴다.
+    찾거나 읽는 툴은 한 곳이 안 되면 다른 곳을 보므로 한 번이라도 됐거나 다른 툴이 찾아왔으면 뺀다. 바꾸는 툴은
+    다른 것이 됐다고 실패를 숨기지 않게, 같은 것을 다시 해서 됐을 때만 뺀다. 승인하지 않은 것과 됐는지 모르는 것은 언제나 남긴다.
     승인받아 바꾼 것은 앞의 실패를 지우지 않는다. 제목이 같은 다른 날 일정이나 같은 사람에게 보내는 다른 메일일 수 있다.
     실패한 인자를 그대로 두고 모자란 것만 더해 다시 했으면 같은 일이다.
     """
@@ -339,6 +339,8 @@ def _not_done(outcomes: list[ToolOutcome]) -> list[ToolOutcome]:
     def made_up_for(n: int, o: ToolOutcome) -> bool:
         if any(d.ok and d.name == o.name and _completes(o, d) for d in outcomes[n + 1 :]):
             return True
+        if o.target is None and _found_elsewhere(o, outcomes, tools):
+            return True
         done = last_ok.get((o.name, o.target))
         return done is not None and (o.target is None or done > n)
 
@@ -348,6 +350,15 @@ def _not_done(outcomes: list[ToolOutcome]) -> list[ToolOutcome]:
         if not (o.ok or (o.approval_id and not o.looks_around))
         and (o.denied or o.changed or not made_up_for(n, o))
     ]
+
+
+def _found_elsewhere(failed: ToolOutcome, outcomes: list[ToolOutcome], tools: ToolRegistry) -> bool:
+    tool = tools.get(failed.name)
+    return (
+        tool is not None
+        and tool.found_elsewhere is not None
+        and any(o.ok and tool.found_elsewhere(failed, o) for o in outcomes)
+    )
 
 
 def _completes(failed: ToolOutcome, done: ToolOutcome) -> bool:
