@@ -52,6 +52,7 @@ class HandoverSessionTest {
     private var status: (String) -> Int = { 200 }
     private var listed = "[]"
     private var site: String? = null
+    private var wait: () -> Long? = { null }
 
     private val http =
         OkHttpClient.Builder().dispatcher(Dispatcher(inline)).addInterceptor { chain ->
@@ -71,6 +72,7 @@ class HandoverSessionTest {
             }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
                 .apply { site?.let { header("X-Handover-Site", it) } }
+                .apply { wait()?.let { header("X-Handover-Wait-Ms", "$it") } }
                 .body(body.toResponseBody()).build()
         }.build()
 
@@ -163,6 +165,49 @@ class HandoverSessionTest {
         session.send(HandoverInput.Key(PageKey.Enter))
         runCurrent()
         assertTrue(session.send(HandoverInput.Tap(0.5f, 0.5f)))
+    }
+
+    @Test fun `the screen behind an answered dialog says to wait until taps count`() = runTest {
+        val tap = HandoverInput.Tap(0.5f, 0.5f)
+        var counts = 1_500L
+        wait = { maxOf(0, counts - testScheduler.currentTime) }
+        open()
+        assertEquals("잠시 뒤 눌러 주세요.", session.trouble)
+        advanceTimeBy(1_400)
+        // 서버가 버릴지 정하므로 누른 것은 보낸다. 서버는 연달아 누르면 다시 센다.
+        counts = 2_900
+        assertTrue(session.send(tap))
+        assertEquals("잠시 뒤 눌러 주세요.", session.trouble)
+        advanceTimeBy(1_499)
+        assertEquals("잠시 뒤 눌러 주세요.", session.trouble)
+        // 다음 새로 고침까지 기다리지 않고, 눌러도 되는 때에 지운다.
+        advanceTimeBy(2)
+        assertNull(session.trouble)
+        assertEquals(1, inputs().size)
+        assertTrue(session.send(tap))
+    }
+
+    @Test fun `what was written is kept while taps do not count`() = runTest {
+        wait = { 1_500 }
+        open()
+        assertFalse(session.send(HandoverInput.Text("fixture")))
+        assertFalse(session.send(HandoverInput.Key(PageKey.Enter)))
+        assertTrue(session.send(HandoverInput.Scroll(0.6f)))
+        runCurrent()
+        assertEquals(1, inputs().size)
+        assertEquals("잠시 뒤 눌러 주세요.", session.trouble)
+        wait = { 0 }
+        advanceTimeBy(1_001)
+        assertTrue(session.send(HandoverInput.Text("fixture")))
+    }
+
+    @Test fun `a more urgent reason is shown instead of waiting`() = runTest {
+        wait = { 1_500 }
+        open()
+        status = { 0 }
+        advanceTimeBy(1_001)
+        assertEquals(session.problem, session.trouble)
+        assertNotNull(session.problem)
     }
 
     @Test fun `a late screen blocks input until it comes`() = runTest {

@@ -2,11 +2,17 @@
 from __future__ import annotations
 
 import json
+import time
 
 import httpx
 import pytest
 
-from .test_agent import chat, deepseek, text_reply, tool_reply, unstamped  # noqa: F401
+from app.main import DONE_ONCE
+from app.schemas import RiskLevel
+from app.tools.registry import ToolUnsure
+
+from .test_agent import chat, deepseek, sse, text_reply, tool_reply, unstamped  # noqa: F401
+from .test_background_jobs import add_tool
 from .test_runtime import decide, wait_for_task
 
 LAUNDRY = "30분 뒤에 빨래 꺼내라고 알려줘"
@@ -94,3 +100,66 @@ def test_failed_requests_are_closed_too_and_stored_messages_stay_as_they_are(dee
         "/api/v1/chat/messages", params={"conversation_id": first["conversation_id"]}
     ).json()["items"]
     assert [m["role"] for m in stored] == ["user", "user", "assistant", "user", "assistant"]
+
+
+def use(name, what, *, first=""):
+    """툴을 부르는 답. first 를 먼저 말한다."""
+    call = {"index": 0, "id": "call_1", "function": {"name": name, "arguments": json.dumps({"what": what})}}
+    said = [{"choices": [{"delta": {"content": first}}]}] if first else []
+    return sse(
+        *said, {"choices": [{"delta": {"tool_calls": [call]}}]}, {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}
+    )
+
+
+@pytest.mark.parametrize("first", ["", "먼저 보낼게요"], ids=["silent", "says something first"])
+@pytest.mark.parametrize("end", ["failed", "canceled"])
+def test_what_was_done_before_the_end_is_told_however_much_was_found_later(deepseek, first, end):  # noqa: F811
+    """'이어서 해 줘' 라고 할 때 메일을 또 보내지 않게, 한 일은 그 뒤에 찾은 글이 많아도 빠지지 않는다."""
+    last = [httpx.Response(429)] * 4 if end == "failed" else [use("mail", "박 과장에게")]
+    client, sent = deepseek(
+        [
+            use("mail", "김 대리에게", first=first),
+            use("calendar", "금요일 회의"),
+            use("press", "결제하기"),
+            use("press", "다음 쪽"),
+            use("memo", "우유 사기"),
+            use("book", "토요일 식당"),
+            *[use("web_search", f"수영장 {n}") for n in range(10)],
+            *last,
+            text_reply("두 곳입니다"),
+        ],
+        agent_max_steps=30,
+    )
+
+    async def book(arguments):
+        raise ToolUnsure("응답이 없습니다")
+
+    async def search(arguments):
+        return "가" * 1_000
+
+    def tool(name, title, handler=None, risk=RiskLevel.LOW, **options):
+        add_tool(client, name, handler, risk, describe=lambda a: f"{title}: {a['what']}", **options)
+
+    tool("mail", "메일 보내기", risk=RiskLevel.HIGH)
+    tool("calendar", "일정 추가", risk=RiskLevel.MEDIUM)
+    # 누르는 것에 따라 위험도가 달라져, 이름으로는 한 일인지 알 수 없다.
+    tool("press", "누르기", assess=lambda a: RiskLevel.HIGH if "결제" in a["what"] else RiskLevel.LOW)
+    tool("memo", "메모", changes=True)
+    tool("book", "예약", book, changes=True)
+    tool("web_search", "검색", search, returns_untrusted=True)
+    task_id = chat(client, "메일 보내고 수영장 찾아 줘")["task_id"]
+    answered = set()
+    for decision in ["approve"] * 3 + ["reject"] * (end == "canceled"):
+        while (card := wait_for_task(client, task_id, "waiting_approval")["approval_id"]) in answered:
+            time.sleep(0.02)
+        answered.add(card)
+        decide(client, card, decision)
+    wait_for_task(client, task_id, end)
+
+    wait_for_task(client, chat(client, "이어서 해 줘")["task_id"], "completed")
+    told = "\n".join(content for _, content in history_of(sent[-1]))
+    (done,) = [line for line in told.splitlines() if DONE_ONCE in line]
+    # 읽기만 한 '다음 쪽' 은 한 일로 세지 않는다.
+    assert "한 일: mail, calendar, press, memo." in done and "확인하지 못한 일: book." in done
+    for what in ("김 대리에게", "금요일 회의", "결제하기"):
+        assert what in told
