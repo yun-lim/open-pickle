@@ -10,7 +10,7 @@ git grep -q "직접 확인을 기다리는 일이 있습니다" "$F" -- android/
 U=android/app/src/main/java/com/openpickle/app/ui
 has() { git grep -q "$1" "$F" -- "$2" && ALL="$ALL $3"; true; }
 has settle_unsure server/app/settling.py unsure; has IMPROVE server/app/improvements.py improve; has PageFiles server/app/tools/browser_files.py webfiles; has SEND_AGAIN server/app/tools/browser_handover.py resend
-has 'private val expected: MutableState' $U/HandoverSession.kt turn; has NEW_CARD_GUARD_MS $U/ChatComponents.kt twice; has DoneSteps $U/LiveBubble.kt steady; has 'uploads.remove' $U/ChatScreen.kt clip; has WIDE_MIN_DP $U/BrowserHandover.kt wide; has LOW_MAX_DP $U/SheetComponents.kt low; has RecordFormat $U/ConversationSheet.kt exporting
+has 'private val expected: MutableState' $U/HandoverSession.kt turn; has NEW_CARD_GUARD_MS $U/ChatComponents.kt twice; has DoneSteps $U/LiveBubble.kt steady; has 'uploads.remove' $U/ChatScreen.kt clip; has WIDE_MIN_DP $U/BrowserHandover.kt wide; has LOW_MAX_DP $U/SheetComponents.kt low; has VaultUsesState $U/VaultUsesSheet.kt vault; has RecordFormat $U/ConversationSheet.kt settings; has RecordFormat $U/ConversationSheet.kt exporting
 # 규칙은 서버와 화면이 다른 PR 이라 둘 다 든 커밋에서만 돌린다.
 git cat-file -e "$F:server/app/tools/rules.py" 2>/dev/null && git cat-file -e "$F:$U/RuleSheet.kt" 2>/dev/null && ALL="$ALL rules"
 ONE=""; TWO=""

@@ -1,0 +1,204 @@
+diff --git a/android/app/src/test/java/com/openpickle/app/data/ScratchWaitTest.kt b/android/app/src/test/java/com/openpickle/app/data/ScratchWaitTest.kt
+new file mode 100644
+index 00000000..6e9d3a9f
+--- /dev/null
++++ b/android/app/src/test/java/com/openpickle/app/data/ScratchWaitTest.kt
+@@ -0,0 +1,35 @@
++package com.openpickle.app.data
++
++import java.net.InetAddress
++import java.net.ServerSocket
++import kotlin.concurrent.thread
++import kotlinx.coroutines.runBlocking
++import kotlinx.serialization.json.buildJsonObject
++import okhttp3.OkHttpClient
++import org.junit.Test
++
++class ScratchWaitTest {
++    @Test
++    fun `기다리는 시간`() = runBlocking {
++        val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
++        thread(isDaemon = true) {
++            while (true) {
++                val s = runCatching { server.accept() }.getOrNull() ?: break
++                thread(isDaemon = true) {
++                    runCatching {
++                        val line = s.getInputStream().bufferedReader().readLine()
++                        Thread.sleep(line.split(" ")[1].trim('/').toLong() * 1000)
++                        s.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".toByteArray())
++                        s.close()
++                    }
++                }
++            }
++        }
++        val http = RuntimeHttp(ConnectionSettings("http://127.0.0.1:${server.localPort}", "fixture-only"), OkHttpClient())
++        for (seconds in listOf(3, 8, 12, 18, 25)) {
++            val at = System.nanoTime(); val reply = http.send("PATCH", "/$seconds", buildJsonObject { }, plain = true)
++            println("SAY 서버가 ${seconds}초 뒤에 답함 | $reply | ${(System.nanoTime() - at) / 100_000_000 / 10.0}초")
++        }
++        server.close()
++    }
++}
+diff --git a/android/app/src/test/java/com/openpickle/app/ui/ScratchRuleLateTest.kt b/android/app/src/test/java/com/openpickle/app/ui/ScratchRuleLateTest.kt
+new file mode 100644
+index 00000000..fde50a16
+--- /dev/null
++++ b/android/app/src/test/java/com/openpickle/app/ui/ScratchRuleLateTest.kt
+@@ -0,0 +1,157 @@
++package com.openpickle.app.ui
++
++import android.content.ComponentName
++import androidx.activity.ComponentActivity
++import androidx.compose.ui.test.ExperimentalTestApi
++import androidx.compose.ui.test.assertIsNotEnabled
++import androidx.compose.ui.test.hasClickAction
++import androidx.compose.ui.test.hasContentDescription
++import androidx.compose.ui.test.hasSetTextAction
++import androidx.compose.ui.test.hasText
++import androidx.compose.ui.test.junit4.createAndroidComposeRule
++import androidx.compose.ui.test.performSemanticsAction
++import androidx.compose.ui.test.performTextReplacement
++import androidx.compose.ui.semantics.SemanticsActions
++import com.openpickle.app.data.ConnectionSettings
++import com.openpickle.app.data.RuleClient
++import com.openpickle.app.ui.theme.OpenPickleTheme
++import java.util.concurrent.CopyOnWriteArrayList
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.TimeUnit
++import kotlinx.coroutines.test.StandardTestDispatcher
++import kotlinx.serialization.json.Json
++import kotlinx.serialization.json.JsonObject
++import kotlinx.serialization.json.JsonPrimitive
++import kotlinx.serialization.json.jsonObject
++import kotlinx.serialization.json.jsonPrimitive
++import okhttp3.MediaType.Companion.toMediaType
++import okhttp3.OkHttpClient
++import okhttp3.Protocol
++import okhttp3.Response
++import okhttp3.ResponseBody.Companion.toResponseBody
++import okio.Buffer
++import org.junit.Assert.assertEquals
++import org.junit.Rule
++import org.junit.Test
++import androidx.compose.ui.semantics.getOrNull
++import org.junit.rules.ExternalResource
++import org.junit.rules.RuleChain
++import org.junit.runner.RunWith
++import org.robolectric.RobolectricTestRunner
++import org.robolectric.RuntimeEnvironment
++import org.robolectric.Shadows.shadowOf
++import org.robolectric.annotation.Config
++import org.robolectric.annotation.ConscryptMode
++import org.robolectric.annotation.GraphicsMode
++
++/** 규칙 시트에서 보고, 켜고 끄고, 고치고, 지우는 일. */
++@OptIn(ExperimentalTestApi::class)
++@RunWith(RobolectricTestRunner::class)
++@ConscryptMode(ConscryptMode.Mode.OFF)
++@GraphicsMode(GraphicsMode.Mode.LEGACY)
++@Config(sdk = [34], qualifiers = "w411dp-h914dp-420dpi")
++class ScratchRuleLateTest {
++    /** 앱처럼 다른 스레드에서 온 답을 화면 스레드에서 받는다. 기본값이면 답이 온 스레드가 상태를 바꿔, 그리는 중에 온 답이 화면에 나오지 않는다. */
++    private val compose = createAndroidComposeRule<ComponentActivity>(StandardTestDispatcher())
++
++    /** 시험에서만 쓰는 빈 화면이다. 앱의 manifest 에 넣지 않으려고 여기서 알린다. */
++    private val blankActivity = object : ExternalResource() {
++        override fun before() {
++            val app = RuntimeEnvironment.getApplication()
++            shadowOf(app.packageManager).addActivityIfNotPresent(ComponentName(app, ComponentActivity::class.java))
++        }
++    }
++
++    @get:Rule
++    val chain: RuleChain = RuleChain.outerRule(blankActivity).around(compose)
++
++    private val saved = CopyOnWriteArrayList(listOf(rule("r1", "답은 세 줄 안으로", "앞으로 짧게 답해 줘", true), rule("r2", "존댓말로 답하기", "", false)))
++    private val writes = CopyOnWriteArrayList<String>()
++    @Volatile private var refusal: Pair<Int, String>? = null
++    @Volatile private var checking: CountDownLatch? = null
++    @Volatile private var lost = false
++    @Volatile private var listing: CountDownLatch? = null
++
++    private fun rule(id: String, instruction: String, said: String, enabled: Boolean) = JsonObject(
++        mapOf(
++            "id" to JsonPrimitive(id), "instruction" to JsonPrimitive(instruction),
++            "said" to JsonPrimitive(said), "enabled" to JsonPrimitive(enabled),
++        ),
++    )
++
++    private fun answer(method: String, id: String, body: String): Pair<Int, String> {
++        if (method == "GET") { listing?.await(20, TimeUnit.SECONDS); return 200 to """{"items":$saved}""" }
++        writes += "$method $id $body".trim()
++        checking?.await(20, TimeUnit.SECONDS)
++        refusal?.let { return it.first to """{"error":{"message":"${it.second}"}}""" }
++        val at = saved.indexOfFirst { it.getValue("id").jsonPrimitive.content == id }
++        if (at < 0) return 404 to """{"error":{"message":"rule not found"}}"""
++        if (method == "DELETE") return (204 to "").also { saved.removeAt(at) }
++        saved[at] = JsonObject(saved[at] + Json.parseToJsonElement(body).jsonObject)
++        return 200 to saved[at].toString()
++    }
++
++    private fun open() {
++        val http = OkHttpClient.Builder().addInterceptor { chain ->
++            val request = chain.request()
++            val sent = Buffer().also { request.body?.writeTo(it) }.readUtf8()
++            val (code, text) = answer(request.method, request.url.pathSegments.last(), sent)
++            if (lost && request.method != "GET") throw java.net.SocketTimeoutException("fixture")
++            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
++                .body(text.toResponseBody("application/json".toMediaType())).build()
++        }.build()
++        val client = RuleClient(ConnectionSettings("https://example.test", "fixture-only"), http)
++        compose.setContent { OpenPickleTheme { RuleSheet(client, {}, {}) } }
++    }
++
++    private fun has(text: String) = compose.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty()
++
++    private fun waitFor(text: String) = compose.waitUntil("'$text'", 20_000) { has(text) }
++
++    private fun press(label: String) =
++        compose.onNode((hasText(label) or hasContentDescription(label)) and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
++
++    private fun write(text: String) = compose.onNode(hasSetTextAction()).performTextReplacement(text)
++
++    private fun texts() = compose.onAllNodes(androidx.compose.ui.test.isRoot()).fetchSemanticsNodes().flatMap { walk(it) }
++    private fun walk(n: androidx.compose.ui.semantics.SemanticsNode): List<String> =
++        (n.config.getOrNull(SemanticsActions.OnClick)?.let { listOf("[단추]") } ?: emptyList()) +
++            (n.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text)?.map { it.text } ?: emptyList()) + n.children.flatMap { walk(it) }
++    private fun say(what: String) { compose.waitForIdle(); println("SAY $what | ${texts()} | $writes | 서버 ${saved.map { it["enabled"] }}") }
++
++    @Test
++    fun `가 끄기가 서버에서 됐는데 답을 못 받음`() {
++        open(); waitFor("답은 세 줄 안으로"); lost = true
++        press("답은 세 줄 안으로 끄기"); waitFor("바뀌었는지 확인하지 못했습니다"); compose.waitUntil("목록", 20_000) { !has("켜짐") }
++        say("가1 목록이 새로 온 뒤"); lost = false
++        press("답은 세 줄 안으로 켜기"); compose.waitUntil("켜짐", 20_000) { has("켜짐") }; say("가2 같은 자리의 단추를 다시 누른 뒤")
++    }
++
++    @Test
++    fun `나 목록이 늦게 오는 동안 다시 끄기`() {
++        open(); waitFor("답은 세 줄 안으로"); lost = true; val gate = CountDownLatch(1); listing = gate
++        press("답은 세 줄 안으로 끄기"); waitFor("바뀌었는지 확인하지 못했습니다"); say("나1 목록이 오기 전"); lost = false
++        press("답은 세 줄 안으로 끄기"); compose.waitUntil("꺼짐", 20_000) { !has("켜짐") }; say("나2 다시 끄기를 누른 뒤"); gate.countDown(); Thread.sleep(500); say("나3 앞의 목록이 온 뒤")
++    }
++
++    @Test
++    fun `다 서버에서도 안 됐는데 답을 못 받음`() {
++        open(); waitFor("답은 세 줄 안으로"); lost = true; refusal = 500 to "x"
++        press("답은 세 줄 안으로 끄기"); waitFor("바뀌었는지 확인하지 못했습니다"); Thread.sleep(500); say("다1"); lost = false; refusal = null
++        press("답은 세 줄 안으로 끄기"); compose.waitUntil("꺼짐", 20_000) { !has("켜짐") }; say("다2 다시 끄기")
++    }
++
++    @Test
++    fun `라 지우기가 서버에서 됐는데 답을 못 받음`() {
++        open(); waitFor("답은 세 줄 안으로"); press("답은 세 줄 안으로"); waitFor("이 규칙 지우기"); press("이 규칙 지우기"); waitFor("이 규칙을 지울까요?"); lost = true
++        press("지우기"); waitFor("지워졌는지 확인하지 못했습니다"); say("라1 지우기 뒤"); lost = false
++        press("지우기"); waitFor("이미 지워진 규칙입니다."); Thread.sleep(500); say("라2 다시 지우기")
++    }
++
++    @Test
++    fun `마 지우기 뒤 그만두고 목록으로`() {
++        open(); waitFor("답은 세 줄 안으로"); press("답은 세 줄 안으로"); waitFor("이 규칙 지우기"); press("이 규칙 지우기"); waitFor("이 규칙을 지울까요?"); lost = true
++        press("지우기"); waitFor("지워졌는지 확인하지 못했습니다"); lost = false; press("그만두기"); compose.waitForIdle(); press("취소"); waitFor("존댓말로 답하기"); say("마1 목록으로 돌아온 뒤")
++        press("답은 세 줄 안으로 끄기"); waitFor("이미 지워진 규칙입니다."); Thread.sleep(500); say("마2 지워진 규칙을 끄면")
++    }
++}

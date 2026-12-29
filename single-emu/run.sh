@@ -19,6 +19,8 @@ case "$GROUP" in
   chat) PARTS="old_server one_chat history during_answer looks fixes" ;;
   approvals) PARTS="keyboard ready approvals" ;;
   notices) PARTS="ready notices taps fingers" ;;
+  vault) PARTS="vault uses"; export APP_URL=https://localhost:8443 ;;
+  settings) PARTS="connection rule_looks"; export APP_URL=https://localhost:8443 ;;
   sheets) PARTS="connection memory vault schedules"; export APP_URL=https://localhost:8443 ;;
   race-now|race-fixed) PARTS="race"; export APP_URL=https://localhost:8443 ;;
   close-now|close-fixed) PARTS="closing"; export APP_URL=https://localhost:8443 ;;
@@ -32,7 +34,7 @@ case "$GROUP" in
   logins|plain) PARTS="$GROUP"; export APP_URL=https://localhost:8443 ;;
   behind|unsure|improve|webfiles|resend|steady|clip|rules|wide|low) PARTS="$GROUP"; export APP_URL=https://localhost:8443 ;;
   exporting) PARTS="exporting rule_looks"; export APP_URL=https://localhost:8443 ;;
-  codes|codelook|paying|paylook) PARTS="$GROUP"; export APP_URL=https://localhost:8443 ;;
+  paying|paylook) PARTS="$GROUP"; export APP_URL=https://localhost:8443 ;;
   handover) PARTS="covered handover"; export APP_URL=https://localhost:8443 ;;
   voice) adb install -r -g fake.apk ;;
 esac

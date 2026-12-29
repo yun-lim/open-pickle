@@ -3,7 +3,22 @@ import lib
 from lib import *
 from hands import SHOP, PAGE, area, did, open_page, picture, press, write as put, waiting as handed
 from logins import able, cards, clean, everything, items
-from sheets import black, edits, fill, has, sheet
+from sheets import black, edits, has, hide_ime, sheet
+
+
+def type_in(text):
+    """느린 기계는 한꺼번에 넣은 키를 10초 안에 다 받지 못하고 버린다. 조금씩 넣고 받을 때까지 기다린다."""
+    for at in range(0, len(text), 4): sh("input", "text", text[at:at + 4].replace(" ", "%s")); time.sleep(1.5)
+
+
+def fill(i, text, clear=0):
+    found = edits()
+    if len(found) <= i: log(f"{i + 1}번째 입력칸이 있다", False, seen()); return
+    click(found[i]); sh("input", "keyevent", "KEYCODE_MOVE_END")
+    if clear: sh("input", "keyevent", *["67"] * clear)
+    type_in(text); time.sleep(1); hide_ime()
+
+
 NEED, BOTH, ONLY, MYSELF = "^카드 정보 필요$", "저장하고 넣기", "저장만 하기", "저장하지 않고 직접 적기"
 NUMBER, DOUBT = "4111111111111111", "잘못 적은 숫자가 있는 것 같습니다"
 FILLED = {"number=16", "month=08월", "year=2039년", "holder=3"}
