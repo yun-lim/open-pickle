@@ -543,10 +543,13 @@ openpickle.tailXXXX.ts.net 서버의 볼트에만 저장합니다. 이름은 비
          [ cgv.co.kr                          ]
 로그인 ID [ ••••••••                          ]
 비밀번호   [ ••••••••••••                     ]
+인증 앱 설정 키 (선택)
+         [ ••••••••                          ]
+사이트가 인증 앱을 등록할 때 QR코드와 함께 …       12 inkTertiary
 [   닫기   ]   [      볼트에 저장      ]
 ```
 - **보안 계약 그대로**: `ModalBottomSheet(properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn, dismissOnBackPress = !saving, dismissOnClickOutside = !saving))` — `FLAG_SECURE`. Compose BOM이 `properties`를 지원하지 않으면 **볼트만 기존 `AlertDialog` + `SecureOn` 유지**(보안 > 모양).
-- `LocalTextToolbar` → `noVaultTextToolbar`(복사/붙여넣기/잘라내기 비활성), Ctrl/Cmd+C·X `onPreviewKeyEvent` 차단, 모든 필드 `PasswordVisualTransformation()`, `remember`만 사용(`rememberSaveable` 금지), `VaultItemInput.toString()` redacted 유지.
+- `LocalTextToolbar` → `noVaultTextToolbar`(복사/붙여넣기/잘라내기 비활성. **"인증 앱 설정 키" 칸 하나만 붙여넣기를 켠다**, §8 #2), Ctrl/Cmd+C·X `onPreviewKeyEvent` 차단, 모든 필드 `PasswordVisualTransformation()`, `remember`만 사용(`rememberSaveable` 금지), `VaultItemInput.toString()` redacted 유지.
 - 유형: `ExposedDropdownMenuBox`(r12 필드, chevron_down 16dp). 라벨 `VaultItemKind.label` 그대로: **웹 로그인 / 카드 / 주소 / 비밀 키**. 변경 시 `fields = emptyMap()` 그대로.
 - 필드 동적 구성 그대로: `kind.fields.forEach { VaultField(label, required) }` — 라벨 `field.label + if (required) "" else " (선택)"` 그대로. 길이 제한 `label.take(100)` / `hosts.take(5_100)` / 값 `take(8_000)` 그대로.
 - **상태 안내(인라인 스트립)** — v3 표현: 배경 `surfaceSubtle` `#F6F6F7`, r12dp, 패딩 9×12dp, 12sp/17. 문구 그대로:
@@ -555,9 +558,12 @@ openpickle.tailXXXX.ts.net 서버의 볼트에만 저장합니다. 이름은 비
   - `Invalid` → "필수 항목과 허용 호스트를 확인하고 값 다시 입력하세요." (`danger`)
   - `Unavailable` → "이 서버에서 볼트를 사용할 수 없습니다." (`danger`)
   - `Unconfirmed` → "저장 결과를 확인하지 못했습니다. 중복 저장을 피하려면 다시 입력하기 전에 서버 볼트 목록을 확인하세요." (`warning`)
+  - `WrongKey` → "인증 앱 설정 키로 읽을 수 없어 저장하지 않았습니다. …" (`danger`)
   - `host == null` → "서버를 HTTPS로 설정해야 저장할 수 있습니다." (`danger`, 필드 비활성)
 - `blocked = saving || result == Unconfirmed || result == Saved || host == null` 그대로 — 차단 시 필드·버튼 비활성. 버튼 라벨 "저장 중…" / "볼트에 저장", "닫기".
 - 시트 높이는 내용만큼(최대 화면 높이), 본문 `verticalScroll`, 하단 액션 바 고정.
+- "인증 앱 설정 키 (선택)"은 웹 로그인에만 있다. 칸 아래에 어디서 얻는 키인지와, 비밀번호와 한 서버에 두는 것이라 은행이나 메일처럼 중요한 계정은 적지 않는 편이 좋다는 것을 적는다.
+- 고칠 때 빈칸은 '그대로 두기'이므로, 저장해 둔 키를 지우는 것은 글자 버튼 "저장해 둔 설정 키 지우기"로 고르고 "볼트에 저장"을 눌러야 지워진다. 고르면 칸이 잠기고 버튼은 "설정 키를 지우지 않기"가 된다. 키가 없는 항목에는 이 버튼이 없다.
 
 ### 6.9.1 볼트 목록 시트 — `VaultSheet.kt`
 
@@ -575,7 +581,7 @@ cgv-main                              지우기    16/24 600 · 오른쪽은 글
 [     추가     ]   [          닫기          ]
 ```
 - 설정 시트의 "볼트" 행을 누르면 열린다. "추가"는 §6.9 입력 시트를 열고, 입력 시트를 닫으면 목록을 다시 읽는다.
-- 이 시트도 `SecureFlagPolicy.SecureOn`. 서버는 값을 돌려주지 않고, 앱은 이름·유형·허용 호스트·만든 날만 읽는다.
+- 이 시트도 `SecureFlagPolicy.SecureOn`. 서버는 값을 돌려주지 않고, 앱은 이름·유형·허용 호스트·만든 날과, 인증 앱 설정 키가 있는지만 읽는다.
 - 지우기는 §6.7 확인을 받은 뒤 한 번만 보낸다. 이름이 같은 항목이 둘일 수 있어 질문 아래에 허용 호스트(3줄까지)와 만든 날을 함께 보인다. 답을 받지 못하면 "지워졌는지 확인하지 못했습니다. 목록에 남아 있으면 다시 지워 주세요."라고 하고 목록을 다시 읽는다. 스스로 다시 지우지 않는다.
 - 상태: 볼트가 꺼짐 "이 서버에서 볼트를 사용할 수 없습니다."("추가" 비활성) / 인증 실패 / HTTPS 아님 / 읽기 실패 / 빈 목록 "저장한 항목이 없습니다."를 나눠 보인다.
 
@@ -593,12 +599,13 @@ naver.com                                       16/600 고정폭
 [   그만두기   ]   [     로그인 적기     ]
 ```
 - 비서가 로그인 화면에서 멈추면 뜬다. 여럿이면 먼저 온 것부터 하나씩 보인다. "로그인 적기"나 알림을 누르면 시트가 열린다.
-- 시트: "FLAG_SECURE" 캡션 · 제목 "로그인 저장"(고칠 때 "저장한 로그인 고치기") · 사이트와 주소와 경고 · "아이디 또는 이메일" · "비밀번호" · "'저장하고 로그인'을 누르면 저장한 뒤 바로 …" · 글자 버튼 "저장만 하기", "저장하지 않고 직접 로그인" · 하단 [닫기][저장하고 로그인].
+- 시트: "FLAG_SECURE" 캡션 · 제목 "로그인 저장"(고칠 때 "저장한 로그인 고치기") · 사이트와 주소와 경고 · "아이디 또는 이메일" · "비밀번호" · "인증 앱 설정 키 (선택)"(§6.9) · "'저장하고 로그인'을 누르면 저장한 뒤 바로 …" · 글자 버튼 "저장만 하기", "저장하지 않고 직접 로그인" · 하단 [닫기][저장하고 로그인].
 - 사이트는 서버가 보낸 그대로 고정폭 글꼴로 적는다. rn 과 m, l 과 1 이 달라 보이게 하려는 것이다. 앱에서 고칠 수 없다.
 - 열린 화면에 "Google로 계속하기" 버튼이 있거나 사이트가 비어 있으면, 막힌다는 것과 다른 길을 서버가 보낸 글(`note`)로 카드와 시트에 적는다(12 inkSecondary).
 - 이야기하던 사이트 없이 "볼트 열어"라고 하면 뜨는 카드는 제목이 "로그인 저장"이고 사이트 자리에 "어느 사이트의 로그인인지도 적어 주세요"를 보인다. 시트 맨 위에 "사이트 주소" 칸이 있고, 저장만 할 수 있으며 "저장하지 않고 직접 로그인"은 없다. 서버가 받지 않으면 서버의 까닭을 그대로 보인다.
+- 설정 키를 적으면 "'저장하고 로그인'을 …" 뒤에 "이어서 인증번호를 물으면 이 키로 만든 인증 앱 코드도 넣습니다"를 잇는다. 저장해 둔 키가 있으면 서버가 같은 뜻의 글을 보낸다.
 - 바로 로그인할 수 없으면 하단은 [닫기][저장만 하기]이고 "저장만 합니다. 칸에 넣기 전에 승인 카드로 다시 묻습니다."라고 적는다.
-- 보안은 §8 #1~4 그대로다. 두 칸 모두 가리고, 스스로 다시 보내지 않는다. 서버가 한 번만 저장하므로 결과를 모르면 다시 누르게 한다.
+- 보안은 §8 #1~4 그대로다. 칸을 모두 가리고, 스스로 다시 보내지 않는다. 서버가 한 번만 저장하므로 결과를 모르면 다시 누르게 한다.
 - 시트를 닫아도 카드는 남는다. "저장하지 않고 직접 로그인"을 누르면 넘겨받은 화면이 바로 열린다. 화면이 오기 전에 폰을 돌려도 그렇다. 돌린 뒤에 알리지 못했으면 다시 열린 시트에, "그만두기"였으면 안내 줄에 까닭을 보인다. 그만두거나 저장하면 그 일이 넘긴 화면을 저절로 열지 않는다.
 - 넘겨받은 화면(`BrowserHandover.kt`)은 세로에서 주소 줄, 페이지, 단추와 입력 칸을 위아래로 놓는다. 폰을 가로로 들어 폭이 600dp 이상이면 페이지가 왼쪽에서 높이를 다 쓰고 나머지는 오른쪽 320dp 에 모은다. 오른쪽이 모자라면 주소와 페이지 단추만 밀리고, 입력 칸과 [그만두기][끝났어요]는 늘 보인다. 글을 쓰는 동안 [그만두기][끝났어요]를 숨기는 것은 세로와 같다. 가로에서 글을 쓰는 동안에는 옆에 입력 칸만 남기고 주소를 페이지 위에 한 줄로 둔다. 태블릿처럼 키보드가 떠도 자리가 남으면 페이지 단추도 옆에 그대로 둔다. 비밀번호를 쓰는 동안 어느 사이트인지 늘 보여야 한다.
 
@@ -727,7 +734,7 @@ naver.com                                       16/600 고정폭
 | # | 계약 | 코드 근거 (main `2fb228e`) | v3 UI에서의 위치·보존 방식 |
 |---|---|---|---|
 | 1 | 볼트 시트는 **FLAG_SECURE**(캡처·최근 앱 차단) | `VaultInputDialog.kt`, `VaultSheet.kt` `DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)` | `ModalBottomSheet(properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn))`. 미지원 BOM이면 볼트만 기존 AlertDialog 유지. 상단 캡션 "FLAG_SECURE · 복사/캡처 차단" |
-| 2 | 볼트 입력에서 **복사/붙여넣기/잘라내기 차단** | `noVaultTextToolbar`, `noClipboardWrites`(Ctrl/Cmd+C·X) | 그대로. `LocalTextToolbar` 제공, 키 이벤트 차단. 새 시트에서도 동일 Modifier |
+| 2 | 볼트 입력에서 **복사/붙여넣기/잘라내기 차단** | `noVaultTextToolbar`, `noClipboardWrites`(Ctrl/Cmd+C·X) | 그대로. `LocalTextToolbar` 제공, 키 이벤트 차단. 새 시트에서도 동일 Modifier. 소유자가 2026-12-29 에 예외 하나를 허용했다: "인증 앱 설정 키" 칸(`TotpKeyField`)만 붙여넣기를 켠다. 그 칸에서도 복사와 잘라내기는 막는다 |
 | 3 | 볼트 비밀값은 **`rememberSaveable` 금지**·마스킹 | `remember`만, `PasswordVisualTransformation()` 전 필드 | 그대로. 초안/상태 저장 없음 |
 | 4 | 볼트 저장 결과 6갈래 상태 구분 + 차단 | `VaultSave.Saved/SignInRequired/Invalid/Unavailable/Unconfirmed`, `blocked` | §6.9 인라인 안내 스트립, 문구·활성 조건 동일. `Unconfirmed`는 자동 재시도 없이 서버 목록 확인 안내 |
 | 5 | **전송 거절(Rejected) vs 전송 미확인(Unconfirmed) 구분** | `ChatDeliveryIssue`, `chatExplicitlyRejected` 분류 | 말풍선 태그 "전송되지 않음"(danger)/"전송 미확인"(warning) + 복구 카드 문구 그대로 |

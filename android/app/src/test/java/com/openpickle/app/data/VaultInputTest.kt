@@ -47,5 +47,8 @@ class VaultInputTest {
         assertEquals(VaultSave.Unavailable, classifyVaultSave(503, """{"detail":{"code":"vault_disabled"}}"""))
         assertEquals(VaultSave.Unavailable, classifyVaultSave(503, """{"error":{"code":"vault_disabled","message":"Unavailable"}}"""))
         assertEquals(VaultSave.Invalid, classifyVaultSave(422, "untrusted response"))
+        fun refused(type: String) = classifyVaultSave(422, """{"error":{"details":{"errors":[{"type":"$type","msg":"fixture"}]}}}""")
+        assertEquals(VaultSave.Invalid, refused("value_error"))
+        assertEquals(VaultSave.WrongKey, refused("totp_key"))
     }
 }

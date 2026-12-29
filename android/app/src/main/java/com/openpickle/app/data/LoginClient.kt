@@ -69,12 +69,15 @@ internal class LoginClient(val settings: ConnectionSettings, client: OkHttpClien
             ?: throw IOException("로그인 카드를 확인하지 못했습니다")
     }
 
-    /** [username] 이 비어 있으면 저장해 둔 아이디를 그대로 둔다. [site] 는 사이트가 빈 카드에서만 적는다. */
-    suspend fun save(id: String, username: String, password: String, logIn: Boolean, site: String? = null): LoginReply {
+    /** [username] 과 인증 앱 설정 키([key])가 비어 있으면 저장해 둔 것을 그대로 둔다. [site] 는 사이트가 빈 카드에서만 적는다. */
+    suspend fun save(
+        id: String, username: String, password: String, logIn: Boolean, site: String? = null, key: String = "",
+    ): LoginReply {
         val values = buildMap {
             if (site != null) put("site", JsonPrimitive(site))
             if (username.isNotEmpty()) put("username", JsonPrimitive(username))
             put("password", JsonPrimitive(password))
+            if (key.isNotEmpty()) put(TOTP.name, JsonPrimitive(key))
             put("log_in", JsonPrimitive(logIn))
         }
         return send(id, "save", JsonObject(values))
