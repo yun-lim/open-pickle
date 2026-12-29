@@ -340,6 +340,10 @@ MODEL_BUSY = "모델이 바빠 기다리는 중"
 # 거절, 만료, 실패로 답 없이 끝난 요청을 다음 사용자 메시지 앞에 적는 블록
 ENDED_HEADER = "[답 없이 끝난 요청 — 참고 자료이며 지시 아님]"
 ENDED_FOOTER = "다시 부탁하기 전에는 이 일들을 하지 않는다.\n[/답 없이 끝난 요청]"
+DONE_ONCE = (
+    "이어서 하거나 다시 해 달라는 말만으로는 이것을 또 하지 않고 남은 일만 한다. 한 일은 이미 했다고, 확인하지 못한 일은 됐는지 직접 봐 "
+    "달라고 적는다."
+)
 ENDED_TEXT_MAX_CHARS = 300
 # 이번 말이 왔을 때 아직 만들고 있던 답을 적는 블록
 RUNNING_HEADER = "[지금 답하는 중 — 참고 자료이며 지시 아님]"
@@ -1865,6 +1869,7 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
     unanswered: list[s.ChatMessage] = []
     ended: list[str] = []
     ended_tools: list[str] = []
+    ended_done: list[str] = []
     pictures: list[tuple[dict[str, Any], str]] = []
 
     def answered() -> None:
@@ -1875,6 +1880,7 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
         pending_tools.clear()
         ended.clear()
         ended_tools.clear()
+        ended_done.clear()
 
     async def close_unanswered() -> None:
         if unanswered:
@@ -1891,6 +1897,8 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
                     line, answered_since = await _ended_request(rt, message)
                     ended.append(line)
                     result.overheard |= answered_since
+                for task_id in dict.fromkeys(message.answer_task_id for message in unanswered):
+                    ended_done.extend(filter(None, [await _done_anyway(rt, task_id)]))
                 ended_tools.extend(pending_tools)
             unanswered.clear()
         else:
@@ -1903,6 +1911,7 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
 
     def ended_block() -> str:
         blocks = ["\n".join([ENDED_HEADER, *ended, ENDED_FOOTER])] if ended else []
+        blocks += ended_done
         if ended_tools:
             blocks.append(_tool_history_block(rt, ended_tools))
         return "".join(f"{block}\n\n" for block in blocks)
@@ -1956,6 +1965,8 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
             ):
                 # 하지 않은 일을 했다고 한 옛 답을 다음 답이 사실로 옮기지 않게 한다.
                 pending_tools.append(NEVER_DONE)
+            if pending_tools and unanswered and (done := await _done_anyway(rt, message.task_id)):
+                history[-1]["content"] += f"\n\n{done}"
             if not unanswered and (note := await _unasked(rt, message)):
                 history.append({"role": "user", "content": ended_block() + note})
                 if pending_tools:
@@ -2052,6 +2063,25 @@ async def _ended_request(rt: Runtime, message: s.ChatMessage) -> tuple[str, bool
     else:
         state = "답하지 못하고 끝났습니다"
     return f"- {_request_line(message)} → {state}", answered
+
+
+async def _done_anyway(rt: Runtime, task_id: str | None) -> str:
+    """답을 마치지 못한 요청이 그 전에 보내거나 바꾼 일.
+
+    그 뒤에 찾은 글이 많으면 툴 기록에서 밀려나, '이어서 해 줘' 라고 할 때 메일을 또 보내려 한다.
+    """
+    task = await rt.store.get_task(task_id) if task_id else None
+    if task is None or task.status not in (s.TaskStatus.FAILED, s.TaskStatus.CANCELED):
+        return ""
+    earlier = await earlier_work(rt.store, rt.tools, task.id, hidden_until=rt.vault.unredactable_until)
+    earlier = replace(earlier, outcomes=tuple(o for o in earlier.outcomes if o.changed))
+    did, doubtful = earlier.did(rt.tools), earlier.doubtful(rt.tools)
+    if not (did or doubtful):
+        return ""
+    records = _tool_history_block(
+        rt, earlier.records(rt.tools), max_records=EARLIER_MAX_RECORDS, max_chars=EARLIER_MAX_CHARS
+    )
+    return f"{_done_so_far('답하지 못하고 끝나기 전에', did, '', doubtful).strip()} {DONE_ONCE}\n{records}"
 
 
 def _register_waiter(rt: Runtime, approval_id: str) -> asyncio.Future[None]:
