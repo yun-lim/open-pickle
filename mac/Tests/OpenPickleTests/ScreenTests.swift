@@ -1,0 +1,199 @@
+import AppKit
+import FakeServer
+import Foundation
+import Testing
+@testable import OpenPickle
+@testable import OpenPickleKit
+
+private let long = """
+## 이번 주 배송
+
+세 곳에서 옵니다. **1,250,000원**짜리 노트북은 *서명*을 받습니다.
+
+| 받는 분 | 물건 | 금액 | 도착 |
+|---|---|---:|---|
+| 김하늘 | 노트북 | 1,250,000원 | 12월 30일 수요일 오전 |
+| 이바다 | 책 세 권과 아주 긴 이름을 가진 물건 하나 | 48,000원 | 12월 31일 |
+
+1. 문 앞에 두지 말라고 적어 두었습니다. 길어서 다음 줄로 넘어가는 항목은 번호 뒤에 맞춰야 읽기 쉽습니다. 그래서 일부러 길게 적습니다.
+2. 자세한 내용은 [배송 조회](https://example.com/track)에서 봅니다.
+   - 안쪽 항목
+
+> 부재중이면 경비실에 맡겨 주세요.
+
+```
+curl -s https://example.com/api \\
+  | jq '.items[] | .name'
+```
+
+---
+
+끝에 적은 `코드 조각`입니다.
+"""
+
+private func message(_ id: String, _ role: String, _ text: String, at minute: Int, task: String? = nil) -> String {
+    let body: [String: JSONValue] = [
+        "id": .string(id), "conversation_id": .string("conv_main"), "role": .string(role), "text": .string(text),
+        "task_id": task.map(JSONValue.string) ?? .null, "created_at": .string(String(format: "2026-12-29T%02d:%02d:00Z", minute / 60, minute % 60)),
+    ]
+    return JSONValue.object(body).json
+}
+
+@MainActor
+private func opened(_ server: FakeServer, _ messages: [String]) async -> ChatModel {
+    server.on("GET /conversations/conv_main/messages", #"{"items":[\#(messages.joined(separator: ","))]}"#)
+    let chat = ChatModel(api: server.api)
+    await chat.receive(.message(ServerEvent(.ready, ts: "2026-12-29T05:00:00Z")))
+    return chat
+}
+
+@MainActor
+@Test func answersWithTablesAndCodeAreDrawnWhole() async throws {
+    let chat = await opened(FakeServer(), [message("m1", "user", "이번 주에 뭐가 와?", at: 1, task: "t1"), message("m2", "assistant", long, at: 2, task: "t1")])
+    for (name, size, dark, scale) in [
+        ("answer", CGSize(width: 760, height: 900), false, 1.0), ("answer-dark", CGSize(width: 760, height: 900), true, 1),
+        ("answer-narrow", CGSize(width: 400, height: 1_100), false, 1), ("answer-large", CGSize(width: 760, height: 1_300), false, 1.5),
+    ] {
+        let stage = Stage(chat: chat, size: size, dark: dark, scale: scale)
+        await stage.settle()
+        stage.picture(name)
+        #expect(stage.texts.count == 3, "\(name)")
+        #expect(stage.texts.allSatisfy { $0.drawsAll }, "\(name)")
+    }
+}
+
+@MainActor
+@Test func aTableIsCopiedWithTabs() throws {
+    let text = SelectableText.make()
+    text.show(ReplyText.answer("앞\n\n| 곳 | 값 |\n|---|---|\n| 가 | 1원 |\n\n뒤", arriving: false, width: 600, scale: 1))
+    text.selectAll(nil)
+    let board = NSPasteboard(name: .init("op-mac-test-\(UUID().uuidString)"))
+    defer { board.releaseGlobally() }
+    board.declareTypes([.string], owner: nil)
+    #expect(text.writeSelection(to: board, type: .string))
+    #expect(board.string(forType: .string) == "앞\n\n곳\t값\n가\t1원\n\n뒤")
+}
+
+// MARK: 승인 카드
+
+private func approval(_ id: String = "ap1", minutes: Double = 60, card: Bool = true, status: String = "pending") -> String {
+    let body = (1...12).map { "\($0)번째 줄입니다. 회의 자료를 미리 보내 드립니다." }.joined(separator: "\n") + "\n확인: https://example.com/doc 문의 help@example.com"
+    let line: (String, String, Bool) -> JSONValue = { .object(["label": .string($0), "text": .string($1), "long": .bool($2)]) }
+    return JSONValue.object([
+        "id": .string(id), "task_id": .string("t9"), "tool_name": .string("gmail_send"), "summary": .string("메일 보내기"), "risk": .string("HIGH"),
+        "status": .string(status), "expires_at": .string(serverText(.now.addingTimeInterval(minutes * 60))),
+        "arguments": .object(["to": .string("kim@example.com"), "body": .string(body), "count": .int(2)]),
+        "card": !card ? .null : .object([
+            "title": .string("메일 보내기"), "effects": .array([.string("메일이 나감"), .string("되돌릴 수 없음")]),
+            "lines": .array([
+                line("받는 사람", "김하늘 <kim@example.com>, 이바다 <lee@example.com>, 박나무 <park@example.com>, 최구름 <choi@example.com>", false),
+                line("제목", "주간 보고", false), line("내용", body, true),
+            ]),
+            "details": .array([line("id", "msg_123", false)]),
+        ]),
+    ]).json
+}
+
+@MainActor
+private func waiting(_ server: FakeServer, _ approvals: [String]) async -> ChatModel {
+    server.on("GET /approvals") { request in
+        (200, request.query["status"] == "pending" ? #"{"items":[\#(approvals.joined(separator: ","))]}"# : #"{"items":[]}"#)
+    }
+    return await opened(server, [message("m1", "user", "보고서 메일로 보내 줘", at: 1, task: "t9")])
+}
+
+@MainActor
+@Test func approvalCardsShowWhatWillHappen() async throws {
+    let cards = [
+        ("approval", approval()), ("approval-plain", approval(card: false)), ("approval-expired", approval(minutes: -1)),
+    ]
+    for (name, json) in cards {
+        for dark in [false, true] {
+            let chat = await waiting(FakeServer(), [json])
+            let stage = Stage(chat: chat, dark: dark)
+            await stage.settle(0.4)
+            stage.picture(name + (dark ? "-dark" : ""))
+            #expect(chat.approvals.count == 1)
+        }
+    }
+}
+
+@MainActor
+@Test func onlyAPressOnTheButtonApproves() async throws {
+    let server = FakeServer()
+    server.on("POST /approvals/ap1/decision", #"{"approval":\#(approval(status: "approved"))}"#)
+    let chat = await waiting(server, [approval()])
+    let stage = Stage(chat: chat)
+    await stage.raise()
+    #expect(stage.window.defaultButtonCell == nil)
+
+    // 입력 칸, 목록, 창, 카드 어디에 초점이 있어도 글쇠만으로는 승인도 거절도 되지 않는다.
+    let row = try #require(stage.list.rows.lastIndex { $0.key == "approval:ap1" })
+    let inside = stage.list.table.view(atColumn: 0, row: row, makeIfNecessary: false)?.subviews.first
+    for focus in [stage.composer, stage.list.table, stage.window.contentView, inside, nil] as [NSResponder?] {
+        stage.window.makeFirstResponder(focus)
+        for (characters, code, flags) in [("\t", 48, []), ("\r", 36, []), ("\u{3}", 76, []), (" ", 49, []), ("\t", 48, []), (" ", 49, []), ("\r", 36, .command)] as [(String, UInt16, NSEvent.ModifierFlags)] {
+            stage.press(characters, code, flags)
+        }
+        await stage.settle(0.1)
+        #expect(stage.window.sheets.isEmpty)
+    }
+    #expect(stage.composer.string.contains(" "))
+    stage.composer.clear()
+    await stage.settle(0.3)
+    #expect(server.requests("POST /approvals/ap1/decision").isEmpty)
+    #expect(chat.approvals.count == 1)
+
+    let frame = stage.list.table.rect(ofRow: row)
+    let edge = (stage.list.bounds.width - 712) / 2
+    await stage.click(stage.list.table.convert(NSPoint(x: edge + 420, y: frame.maxY - 32), to: nil))
+    for _ in 0..<20 where !chat.approvals.isEmpty { await stage.settle(0.1) }
+    #expect(server.requests("POST /approvals/ap1/decision").map { $0.body["decision"] } == [.string("approve")])
+    #expect(chat.approvals.isEmpty)
+}
+
+// MARK: 입력 칸
+
+@MainActor
+@Test func returnSendsTheLastKoreanLetterOnce() async throws {
+    let server = FakeServer()
+    let taken = #"{"message_id":"m9","conversation_id":"conv_main","task_id":"t9","status":"queued","created_at":"2026-12-29T05:01:00Z"}"#
+    server.on("POST /chat/messages", taken)
+    let stage = Stage(chat: await opened(server, []))
+    await stage.settle()
+    let text = stage.composer
+    text.focus()
+    let none = NSRange(location: NSNotFound, length: 0)
+
+    // 입력기는 글자를 다 적은 뒤에 Return 을 넘긴다.
+    text.insertText("안녕하세", replacementRange: none)
+    text.setMarkedText("요", selectedRange: NSRange(location: 1, length: 0), replacementRange: none)
+    #expect(text.hasMarkedText())
+    text.insertText("요", replacementRange: none)
+    text.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+    #expect(text.string.isEmpty)
+    #expect(!text.hasMarkedText())
+    await stage.settle(0.3)
+    #expect(server.requests("POST /chat/messages").map { $0.body["text"] } == [.string("안녕하세요")])
+
+    // 조합하던 중에 전송 단추를 눌러도 마지막 글자까지 한 번만 간다.
+    text.insertText("또 만나", replacementRange: none)
+    text.setMarkedText("요", selectedRange: NSRange(location: 1, length: 0), replacementRange: none)
+    text.submit()
+    #expect(text.string.isEmpty)
+    #expect(!text.hasMarkedText())
+    await stage.settle(0.3)
+    #expect(server.requests("POST /chat/messages").map { $0.body["text"] } == [.string("안녕하세요"), .string("또 만나요")])
+}
+
+@MainActor
+@Test func shiftReturnBreaksTheLine() async throws {
+    let server = FakeServer()
+    let stage = Stage(chat: await opened(server, []))
+    await stage.settle()
+    stage.window.makeFirstResponder(stage.composer)
+    stage.composer.insertText("첫 줄", replacementRange: NSRange(location: NSNotFound, length: 0))
+    stage.press("\r", 36, .shift)
+    #expect(stage.composer.string == "첫 줄\n")
+    #expect(server.requests("POST /chat/messages").isEmpty)
+}

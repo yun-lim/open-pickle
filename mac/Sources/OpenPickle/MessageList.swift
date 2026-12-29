@@ -7,6 +7,22 @@ import SwiftUI
 final class ChatPane {
     weak var list: MessageListView?
     weak var composer: ComposerTextView?
+    private var keys: Any?
+
+    init() {
+        keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            MainActor.assumeIsolated { self?.redirect(event) == true } ? nil : event
+        }
+    }
+
+    /// 어디를 눌러 두었든 글자를 치면 입력 칸에 쓴다. 그대로 두면 SwiftUI 가 빈칸을 화면의 첫 단추를 누른 것으로 본다.
+    func redirect(_ event: NSEvent) -> Bool {
+        guard let composer, let window = composer.window, event.window === window, window.attachedSheet == nil,
+              !(window.firstResponder is NSText), !NSApp.isFullKeyboardAccessEnabled else { return false }
+        return composer.take(event)
+    }
+
+    isolated deinit { if let keys { NSEvent.removeMonitor(keys) } }
 }
 
 struct MessageList: NSViewRepresentable {

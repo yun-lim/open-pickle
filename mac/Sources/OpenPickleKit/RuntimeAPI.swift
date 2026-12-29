@@ -189,8 +189,8 @@ public struct RuntimeAPI: Sendable {
             parts.scheme = parts.scheme == "https" ? "wss" : "ws"
             var request = URLRequest(url: parts.url!, timeoutInterval: 10)
             request.setValue("Bearer \(settings.token)", forHTTPHeaderField: "Authorization")
-            // 로그인 카드를 "폰에서 이어 해 주세요" 로 보일 수 있다. 알리지 않으면 서버가 폰에도 띄우지 않는다.
-            request.setValue("login", forHTTPHeaderField: "X-App-Cards")
+            // 폰이 할 수 있다고 알린 것(연락처와 일정 찾기, 로그인 카드)을 서버가 이 연결의 것으로 덮어쓰지 않게 한다.
+            request.setValue("mac", forHTTPHeaderField: "X-App")
             let socket = session.webSocketTask(with: request)
             socket.maximumMessageSize = 16 * 1024 * 1024
             let answered = Pong()

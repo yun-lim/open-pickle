@@ -16,6 +16,7 @@ enum ReplyText {
                 bar.setWidth(2, type: .absoluteValueType, for: .border, edge: .minX)
                 bar.setBorderColor(Ink.minor, for: .minX)
                 bar.setWidth(10, type: .absoluteValueType, for: .padding, edge: .minX)
+                bar.setContentWidth(width - 12, type: .absoluteValueType)
                 out.append(prose(spans, ink: Ink.secondary, scale: scale).inside([bar]))
             case .code(let code):
                 let face = Typeface.code.scaled(scale)
@@ -24,12 +25,15 @@ enum ReplyText {
                 let lines = NSAttributedString(string: code, attributes: [
                     .font: face.font, .foregroundColor: Ink.primary, .paragraphStyle: style, .baselineOffset: face.lift,
                 ])
-                out.append(lines.inside([CodeBlock()]))
+                let back = CodeBlock()
+                back.setContentWidth(width - 24, type: .absoluteValueType)
+                out.append(lines.inside([back]))
             case .table(let rows): out.append(table(rows, width: width, scale: scale))
             case .rule:
                 let line = NSTextBlock()
                 line.setWidth(1, type: .absoluteValueType, for: .border, edge: .minY)
                 line.setBorderColor(Ink.hairline, for: .minY)
+                line.setContentWidth(width, type: .absoluteValueType)
                 out.append(space(1, end: "").inside([line]))
             }
             out.append(NSAttributedString(string: "\n", attributes: out.length > 0 ? out.attributes(at: out.length - 1, effectiveRange: nil) : [:]))

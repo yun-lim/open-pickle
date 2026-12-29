@@ -14,6 +14,8 @@ struct ApprovalCardView: View {
     let onDecide: (Bool) -> Void
 
     @State private var guarded = false
+    /// 카드를 눌러 초점이 온 채로 빈칸을 쳐도 결정되지 않게 한다. 키보드로 단추를 누르겠다고 설정한 맥에서만 초점을 받는다.
+    private let byKeyboard = NSApp.isFullKeyboardAccessEnabled
 
     private var tone: NSColor {
         switch approval.risk.uppercased() {
@@ -74,8 +76,8 @@ struct ApprovalCardView: View {
             }
             TimelineView(.periodic(from: .now, by: 1)) { expiry(ApprovalExpiry(approval.expiresAt, now: $0.date)) }
             HStack(spacing: 8) {
-                Button("거절") { onDecide(false) }.buttonStyle(WideButton())
-                Button("승인") { onDecide(true) }.buttonStyle(WideButton(primary: true))
+                Button("거절") { onDecide(false) }.buttonStyle(WideButton()).focusable(byKeyboard)
+                Button("승인") { onDecide(true) }.buttonStyle(WideButton(primary: true)).focusable(byKeyboard)
             }
             .disabled(availability != .actionable).allowsHitTesting(!guarded).padding(.top, 10)
         }
@@ -131,7 +133,7 @@ struct ApprovalCardView: View {
         let cut = linesEnd(text, lines: 6, width: room, font: Typeface.detail.scaled(scale).font)
         let hidden = cut.flatMap { HiddenText(text, visible: $0) }
         VStack(alignment: .leading, spacing: 6) {
-            Text(shown || hidden == nil ? text : (text as NSString).substring(to: cut!) + "…")
+            Text(shown || hidden == nil ? text : (text as NSString).substring(to: cut!).trimmingCharacters(in: .whitespacesAndNewlines) + "…")
                 .type(.detail).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             if let hidden {
                 toggle(key) {

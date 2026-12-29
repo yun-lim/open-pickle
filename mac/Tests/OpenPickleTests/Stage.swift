@@ -14,13 +14,15 @@ final class Stage {
     init(chat: ChatModel, size: CGSize = CGSize(width: 760, height: 820), dark: Bool = false, scale: CGFloat = 1) {
         NSApplication.shared.setActivationPolicy(.prohibited)
         self.chat = chat
-        window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window = KeyWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         let files = FileStore(api: chat.api, folder: .temporaryDirectory.appending(path: "op-mac-test-\(UUID().uuidString)"))
         window.contentView = NSHostingView(rootView: ChatView(chat: chat, files: files, pane: pane).environment(\.textScale, scale))
         window.setContentSize(size)
     }
+
+    isolated deinit { window.orderOut(nil) }
 
     var list: MessageListView { pane.list! }
     var composer: ComposerTextView { pane.composer! }
@@ -37,6 +39,40 @@ final class Stage {
         (0..<list.rows.count).compactMap { (list.table.view(atColumn: 0, row: $0, makeIfNecessary: false) as? TextCell)?.text }
     }
 
+    /// 투명한 채로 화면 밖에 놓는다. SwiftUI 의 단추는 놓이지 않은 창에서는 눌리지 않는다. 앞에 있는 앱의 초점은 그대로다.
+    func raise() async {
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+        window.orderBack(nil)
+        await settle()
+    }
+
+    func press(_ characters: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            guard let event = NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code
+            ) else { continue }
+            // 앱에서는 NSEvent 의 감시가 먼저 부른다. 감시는 맨 앞의 앱에서만 돈다.
+            if type == .keyDown, pane.redirect(event) { continue }
+            if type == .keyDown, window.performKeyEquivalent(with: event) { continue }
+            window.sendEvent(event)
+        }
+    }
+
+    /// `point` 는 창의 좌표다.
+    func click(_ point: NSPoint) async {
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0
+            ) else { continue }
+            window.sendEvent(event)
+            await settle(0.1)
+        }
+    }
+
     func picture(_ name: String) {
         guard let folder = ProcessInfo.processInfo.environment["OPEN_PICKLE_PICTURES"], let view = window.contentView,
               let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
@@ -44,6 +80,14 @@ final class Stage {
         try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
         try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(filePath: folder).appending(path: "\(name).png"))
     }
+}
+
+/// 띄우지 않아도 앞에 있는 창처럼 군다. 뒤에 있는 창의 첫 클릭은 창을 앞으로 가져오기만 한다.
+private final class KeyWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
+    override var isMainWindow: Bool { true }
+    /// 아무도 받지 않은 키로 소리를 내지 않는다.
+    override func noResponder(for eventSelector: Selector) {}
 }
 
 extension SelectableText {
