@@ -14,7 +14,7 @@ def clean():
     time.sleep(2)
     for i in items(): api("DELETE", "/vault/items/" + i["id"])
     api("POST", "/_reset"); did(True)
-def ask(page="/login"): api("POST", "/chat/messages", dict(text=f"로그인해 {SHOP}{page}"))
+def ask(): api("POST", "/chat/messages", dict(text=f"로그인해 {SHOP}/login"))
 def able(text):
     """그 글이 든 버튼을 누를 수 있는지. 버튼이 없으면 None."""
     found = nodes(); n = next((n for n in found if n.get("text") == text), None)
@@ -31,7 +31,7 @@ def everything(): return json.dumps([server_texts(20), items(), cards()], ensure
 def logins():
     clean(); fresh(); launch(); find("^실시간 연결됨$", 30); time.sleep(6)
     # 저장하고 바로 로그인
-    ask("/login?google"); ok = find(NEED, 40) is not None; time.sleep(1); s = seen(); shot("g01-card"); log("로그인 카드: 사이트, 남은 시간, 두 버튼이 있다", ok and "shop.example" in s and has(s, "남음") and {"그만두기", "로그인 적기"} <= set(s) and has(s, "'Google로 계속하기'는 Google이 막습니다"), s[-9:]); log("로그인 카드: (전제) 서버의 카드도 하나다", len(cards()) == 1, cards())
+    ask(); ok = find(NEED, 40) is not None; time.sleep(1); s = seen(); shot("g01-card"); log("로그인 카드: 사이트, 남은 시간, 두 버튼이 있고 Google 버튼이 없는 화면이라 그 안내는 없다", ok and "shop.example" in s and has(s, "남음") and {"그만두기", "로그인 적기"} <= set(s) and not any("Google" in x for x in s), s[-9:]); log("로그인 카드: (전제) 서버의 카드도 하나다", len(cards()) == 1, cards())
     ok = open_sheet(); s = seen(); dark, note = black("g02-sheet-black"); log("로그인 시트: 사이트와 바로 할 일이 적혀 있다", ok and "로그인 저장" in s and "shop.example" in s and has(s, "'저장하고 로그인'을 누르면 저장한 뒤 바로 '아이디', '비밀번호' 칸에 넣고 '로그인' 을(를) 누릅니다"), s); log("로그인 시트: 캡처에 찍히지 않는다", dark, note)
     log("로그인 시트: 적기 전에는 저장할 수 없다", able(BOTH) is False and able(ONLY) is False, (able(BOTH), able(ONLY))); write("tester", SECRET); s = seen(nodes(True)); log("로그인 시트: 적은 아이디와 비밀번호가 글로 보이지 않는다", not has(s, SECRET) and not has(s, "tester") and able(BOTH) is True, (able(BOTH), s))
     did(True); tap(f"^{BOTH}$"); ok = find("^로그인했습니다\\.", 40) is not None; time.sleep(1); s = seen(); shot("g03-logged-in"); log("저장하고 로그인: 그 사이트에 로그인되고 카드가 사라진다", ok and f"POST /login tester {len(SECRET)}" in did() and cards() == [] and not has(s, "로그인 적기"), (did(), s[-6:]))
@@ -44,7 +44,7 @@ def logins():
     # 저장만
     clean(); restart(); find("^실시간 연결됨$", 30); time.sleep(4); ask(); find(NEED, 40); open_sheet(); write("tester", SECRET); tap(f"^{ONLY}$"); ok = find("^저장만 했습니다\\.", 40) is not None; log("저장만 하기: 저장되고 그 사이트에 넣지 않는다", ok and len(items()) == 1 and not any(x.startswith("POST") for x in did()), (did(), len(items()), seen()[-5:]))
     # 닫기, 껐다 켜기, 직접 로그인
-    clean(); ask(); find(NEED, 40); open_sheet(); tap("^닫기$"); time.sleep(2); s = seen(); log("로그인 카드: Google 버튼이 없는 화면이면 막힌다고 하지 않는다", not has(s, "Google"), s[-7:]); log("닫기: 시트를 닫아도 카드가 남는다", "로그인 적기" in s and len(cards()) == 1, s[-7:]); restart(); ok = find(NEED, 30) is not None; s = seen(); shot("g05-reopened"); log("로그인 카드: 앱을 껐다 켜도 다시 뜬다", ok and "shop.example" in s, s[-8:])
+    clean(); ask(); find(NEED, 40); open_sheet(); tap("^닫기$"); time.sleep(2); s = seen(); log("닫기: 시트를 닫아도 카드가 남는다", "로그인 적기" in s and len(cards()) == 1, s[-7:]); restart(); ok = find(NEED, 30) is not None; s = seen(); shot("g05-reopened"); log("로그인 카드: 앱을 껐다 켜도 다시 뜬다", ok and "shop.example" in s, s[-8:])
     open_sheet(); tap(f"^{MYSELF}$"); ok = find(PAGE, 40) is not None; s = seen(); log("직접 로그인: 넘겨받은 화면이 바로 열린다", ok and len(handed()) == 1 and items() == [], s[:8]); tap("^그만두기$"); ok = find("^로그인하지 않았습니다", 40) is not None; log("직접 로그인: 그만두면 하지 않았다고 답한다", ok, seen()[-5:])
     # 카드에서 그만두기
     clean(); ask(); find(NEED, 40); time.sleep(1); tap("^그만두기$"); ok = find("^로그인하지 않았습니다", 40) is not None; s = seen(); shot("g06-canceled"); log("그만두기: 카드가 사라지고 저장하지 않는다", ok and cards() == [] and items() == [] and "로그인 적기" not in s, s[-6:])

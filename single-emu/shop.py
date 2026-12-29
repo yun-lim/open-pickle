@@ -72,7 +72,6 @@ class Shop(BaseHTTPRequestHandler):
             page = ORDER.replace("/order", self.path)
         elif self.path.startswith("/did?"): SEEN.append(unquote(self.path[5:])); page = ""
         elif self.path == "/order": page = ORDER if self.command == "GET" else f"<!doctype html><meta charset=utf-8><title>시험 가게</title><h1>주문을 받았습니다 {form.get('id', [''])[0]}</h1>"; SEEN.append(f"{self.command} /order {form.get('id', [''])[0]}")
-        elif self.path == "/login?google": page = LOGIN.replace("</form>", "</form><button class=at style=\"top:640px\">Google로 계속하기</button>", 1)
         elif self.command == "POST" and form.get("pw") == ["synthetic-pw-wrong"]: SEEN.append("POST /login 틀림"); page = LOGIN.replace("</h1>", "</h1><p>아이디나 비밀번호가 틀렸습니다</p>", 1)
         elif self.command == "POST":
             name, word = form.get("id", [""])[0], form.get("pw", [""])[0]; SEEN.append(f"POST {self.path} {name} {len(word)}")
