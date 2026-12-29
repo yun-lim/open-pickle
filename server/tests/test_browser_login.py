@@ -1143,42 +1143,68 @@ async def test_a_form_without_an_answer_may_have_been_taken(user, sites, monkeyp
     assert not any("trace" in path for path in seen.logged_in)
 
 
+KEEP_TOKEN = """async () => {
+  const value = await %s
+  await new Promise((done, fail) => {
+    const opening = indexedDB.open('auth', 1)
+    opening.onupgradeneeded = () => opening.result.createObjectStore('tokens')
+    opening.onsuccess = () => {
+      const writing = opening.result.transaction('tokens', 'readwrite')
+      writing.objectStore('tokens').put(value, 'key')
+      writing.oncomplete = () => { opening.result.close(); done() }
+      writing.onerror = fail
+    }
+  })
+}"""
+KEPT_TOKEN = """() => new Promise(done => {
+  const opening = indexedDB.open('auth', 1)
+  opening.onupgradeneeded = () => done('사라짐')
+  opening.onsuccess = () => {
+    const reading = opening.result.transaction('tokens').objectStore('tokens').get('key')
+    reading.onsuccess = () => done(reading.result)
+  }
+})"""
+
+
 @chromium
 @pytest.mark.parametrize("value", ["'kept'", "crypto.subtle.generateKey({name: 'AES-GCM', length: 256}, false, ['encrypt'])"])
 async def test_coming_back_keeps_indexeddb(user, sites, value):
     """로그인을 IndexedDB 에 두는 사이트도 다녀온 뒤에 이어진다. 옮길 수 없는 값이 있어도 쿠키는 남는다."""
     where, seen = sites
     await log_in(user, sites, "vault")
-    await user.window.evaluate(
-        """async () => {
-          const value = await %s
-          await new Promise((done, fail) => {
-            const opening = indexedDB.open('auth', 1)
-            opening.onupgradeneeded = () => opening.result.createObjectStore('tokens')
-            opening.onsuccess = () => {
-              const writing = opening.result.transaction('tokens', 'readwrite')
-              writing.objectStore('tokens').put(value, 'key')
-              writing.oncomplete = () => { opening.result.close(); done() }
-              writing.onerror = fail
-            }
-          })
-        }"""
-        % value
-    )
+    await user.window.evaluate(KEEP_TOKEN % value)
     await click(user, "가격 비교")
     page = await user.call("browser_visit", url=f"{where['shop']}/orders")
     assert "주문 3건" in page["text"] and seen.logged_in == ["shop.example /orders"]
     if value == "'kept'":
-        assert await user.window.evaluate(
-            """() => new Promise(done => {
-              const opening = indexedDB.open('auth', 1)
-              opening.onupgradeneeded = () => done('사라짐')
-              opening.onsuccess = () => {
-                const reading = opening.result.transaction('tokens').objectStore('tokens').get('key')
-                reading.onsuccess = () => done(reading.result)
-              }
-            })"""
-        ) == "kept"
+        assert await user.window.evaluate(KEPT_TOKEN) == "kept"
+
+
+@chromium
+@pytest.mark.parametrize("times", [1, 9])
+async def test_indexeddb_lost_while_coming_back_is_restored_again(user, sites, monkeypatch, times):
+    """Playwright 는 되살린 값이 저장되기 전에 페이지를 닫아 가끔 잃는다. 다시 되살리고, 끝내 안 되면 쿠키로만 잇는다."""
+    where, seen = sites
+    await log_in(user, sites, "vault")
+    await user.window.evaluate(KEEP_TOKEN % "'kept'")
+    await click(user, "가격 비교")
+    reader, opened = user.sessions._reader, []
+    new_context = reader.new_context
+
+    async def losing(state, **options):
+        opened.append(state)
+        if len(opened) <= times:
+            state = json.loads(json.dumps(state))
+            state["origins"][0]["indexedDB"][0]["stores"][0]["records"] = []
+        return await new_context(state, **options)
+
+    monkeypatch.setattr(reader, "new_context", losing)
+    page = await user.call("browser_visit", url=f"{where['shop']}/orders")
+    assert "주문 3건" in page["text"] and seen.logged_in == ["shop.example /orders"]
+    lost = times > 1
+    assert await user.window.evaluate(KEPT_TOKEN) == (None if lost else "kept")
+    assert len(opened) == (browser_session.RESTORE_TRIES if lost else 2)
+    assert len(user.window.context.browser.contexts) == 1
 
 
 @chromium
