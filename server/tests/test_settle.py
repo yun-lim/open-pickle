@@ -187,15 +187,23 @@ def test_the_new_card_says_it_first_in_plain_words(lost, checked):
     assert len(ran) == 2
 
 
-@pytest.mark.parametrize(("done", "line"), [(None, "확인하지 못한 일: mail."), (True, "한 일: mail."), (False, "")])
-def test_what_was_settled_is_no_longer_told_as_unknown(lost, done, line):
+@pytest.mark.parametrize(
+    ("done", "line", "record"),
+    [
+        (None, "됐는지 확인하지 못한 일: mail.", "mail: 김대리에게 메일 보내기: 하는 도중에 끊겨 됐는지 알 수 없습니다"),
+        (True, "답하지 못하고 끝나기 전에 한 일: mail.", "mail: 김대리에게 메일 보내기: 사용자가 됐다고 알려 줬다"),
+        (False, "하지 못한 일: mail.", "mail (하지 못함): 김대리에게 메일 보내기: 사용자가 안 됐다고 알려 줬다"),
+    ],
+)
+def test_what_was_settled_is_told_the_same_everywhere(lost, done, line, record):
+    """안 됐다고 해도 서버가 새 카드로 따로 물으므로, 모델이 또 불러 카드가 두 장 뜨지 않게 한다."""
     client, sent, _, approval_id = lost()
     if done is not None:
         settle(client, approval_id, done)
     wait_for_task(client, chat(client, "이어서 해 줘")["task_id"], "completed")
-    lines = [x for x in told(sent[-1]).splitlines() if main.DONE_ONCE in x]
-    assert len(lines) == bool(line)
-    assert all(line in x and ("확인하지 못한" in x) == (done is None) for x in lines)
+    (block,) = [x for x in told(sent[-1]).split("\n\n") if main.DONE_ONCE in x]
+    assert block.startswith(f"{line} {main.DONE_ONCE}")
+    assert [x for x in block.splitlines() if x.startswith("- ")] == [f"- {record}"]
 
 
 def test_two_presses_at_once_make_one_card(lost):

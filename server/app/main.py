@@ -377,6 +377,12 @@ NOT_KEPT = "찾아봤습니다. 찾은 내용은 기록에 남기지 않았으�
 ENDED_HEADER = "[답 없이 끝난 요청 — 참고 자료이며 지시 아님]"
 ENDED_FOOTER = "다시 부탁하기 전에는 이 일들을 하지 않는다.\n[/답 없이 끝난 요청]"
 DONE_ONCE = "이어서 하거나 다시 해 달라는 말만으로는 이것을 또 하지 않고 남은 일만 한다."
+# 됐는지 모르던 일이 나중에 어떻게 매듭지어졌는지(Approval.settled)
+SETTLED_AS = {
+    "done": "사용자가 됐다고 알려 줬다",
+    "redone": "그 뒤에 다시 해서 됐다",
+    "not_done": "사용자가 안 됐다고 알려 줬다",
+}
 ENDED_TEXT_MAX_CHARS = 300
 # 이번 말이 왔을 때 아직 만들고 있던 답을 적는 블록
 RUNNING_HEADER = "[지금 답하는 중 — 참고 자료이며 지시 아님]"
@@ -2175,21 +2181,29 @@ async def _done_anyway(rt: Runtime, task_id: str | None) -> str:
     if task is None or task.status not in (s.TaskStatus.FAILED, s.TaskStatus.CANCELED):
         return ""
     earlier = await earlier_work(rt.store, rt.tools, task.id, hidden_until=rt.vault.unredactable_until)
-    # 됐는지 모르던 일은 사용자가 알려 준 대로 적는다. 안 됐다고 한 것은 서버가 새 카드로 따로 묻는다.
     said = {a.id: a.settled for a in await rt.store.list_approvals(execution="unknown") if a.settled}
-    outcomes = [o for o in earlier.outcomes if o.changed and said.get(o.approval_id) != "not_done"]
-    earlier = replace(earlier, outcomes=tuple(replace(o, ok=o.ok or o.approval_id in said) for o in outcomes))
-    did, doubtful = earlier.did(rt.tools), earlier.doubtful(rt.tools)
-    if not (did or doubtful):
+
+    def as_told(outcome: ToolOutcome) -> ToolOutcome:
+        """됐는지 모르던 일은 사용자가 알려 준 대로 적는다."""
+        if (settled := said.get(outcome.approval_id)) is None:
+            return outcome
+        done = settled != "not_done"
+        return replace(outcome, ok=done, changed=done, content=SETTLED_AS[settled])
+
+    earlier = replace(earlier, outcomes=tuple(as_told(o) for o in earlier.outcomes if o.changed))
+    did, undone, doubtful = earlier.did(rt.tools), earlier.failed(rt.tools), earlier.doubtful(rt.tools)
+    if not (did or undone or doubtful):
         return ""
     records = _tool_history_block(
         rt, earlier.records(rt.tools), max_records=EARLIER_MAX_RECORDS, max_chars=EARLIER_MAX_CHARS
     )
-    told = [_done_so_far("답하지 못하고 끝나기 전에", did, "", doubtful).strip(), DONE_ONCE]
+    told = [_done_so_far("답하지 못하고 끝나기 전에", did, undone, doubtful).strip(), DONE_ONCE]
     if did:
         told.append("한 일은 됐는지 다시 의심하지 말고 이미 했다고 적는다.")
     if doubtful:
         told.append("확인하지 못한 일은 됐는지 직접 봐 달라고 적는다.")
+    if undone:
+        told.append("하지 못한 일을 다시 할지는 서버가 승인 카드로 따로 다룬다.")
     return f"{' '.join(told)}\n{records}"
 
 
