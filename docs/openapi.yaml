@@ -1425,6 +1425,11 @@ paths:
                 입력은 204 로 답하고 버립니다. 창에 답한 직후에는 그 뒤의 화면에 온 누르기와 끌기를 204 로 답하고
                 버리며, 글과 키는 503 으로 답합니다.
               schema: { type: integer, minimum: 0 }
+            X-Handover-Screen:
+              description: |
+                이 그림에 나온 페이지의 번호. 새 페이지가 열리거나 주소가 바뀌면 달라집니다. 이 그림을 보고 한 입력에
+                그대로 돌려보냅니다.
+              schema: { type: integer, minimum: 0 }
           content:
             image/jpeg: {}
         '401':
@@ -1444,6 +1449,12 @@ paths:
       description: 입력한 글과 누른 자리는 로그, 감사 로그, DB, 모델 어디에도 남기지 않습니다.
       parameters:
         - $ref: '#/components/parameters/HandoverId'
+        - name: X-Handover-Screen
+          in: header
+          description: |
+            입력할 때 보던 그림의 번호. 없으면 새 페이지의 첫 그림을 보내고 0.8초 안에 온 누르기, 끌기, 엔터를 앞 그림을
+            보고 한 것으로 봅니다.
+          schema: { type: integer, minimum: 0 }
       requestBody:
         required: true
         content:
@@ -1459,6 +1470,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '410':
           $ref: '#/components/responses/HandoverEnded'
+        '412':
+          $ref: '#/components/responses/HandoverMoved'
         '422':
           $ref: '#/components/responses/ValidationError'
         '503':
@@ -1807,6 +1820,12 @@ components:
             $ref: '#/components/schemas/ErrorResponse'
     LoginEnded:
       description: 이미 끝난 카드 (code gone)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    HandoverMoved:
+      description: 그사이 페이지가 바뀌어 누르기, 끌기, 엔터를 하지 않음. 새 화면을 보고 다시 합니다
       content:
         application/json:
           schema:

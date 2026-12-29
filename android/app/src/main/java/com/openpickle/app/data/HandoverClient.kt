@@ -85,13 +85,22 @@ internal sealed interface HandoverReply<out T> {
     /**
      * [site] 는 화면 그림에 나온 페이지의 호스트다. 주소가 없는 페이지면 비어 있고, 서버가 알려 주지 않으면 null 이다.
      * [waitMillis] 는 그 화면을 눌러도 되기까지 남은 시간이고, 서버가 알려 주지 않으면 0 이다.
+     * [screen] 은 그 페이지의 번호다. 그 그림을 보고 한 입력과 함께 돌려보낸다.
      */
-    data class Ok<T>(val value: T, val site: String? = null, val waitMillis: Long = 0) : HandoverReply<T>
+    data class Ok<T>(
+        val value: T,
+        val site: String? = null,
+        val waitMillis: Long = 0,
+        val screen: String? = null,
+    ) : HandoverReply<T>
 
     /** 다른 기기에서 끝냈거나, 시간이 지났거나, 서버가 다시 시작했다. */
     data object Ended : HandoverReply<Nothing>
     data object SignInRequired : HandoverReply<Nothing>
     data object InsecureConnection : HandoverReply<Nothing>
+
+    /** 앞 화면을 보고 누른 것이라 서버가 누르지 않았다. */
+    data object Moved : HandoverReply<Nothing>
 
     /** 서버가 받지 않았다. */
     data object Rejected : HandoverReply<Nothing>
@@ -130,10 +139,13 @@ internal class HandoverClient(
         return call(request(id, "screen")?.get()) { it }
     }
 
-    suspend fun send(id: String, input: HandoverInput): HandoverReply<Unit> {
+    /** [screen] 은 입력할 때 보던 그림의 번호다. 그사이 페이지가 바뀌었으면 서버가 누르지 않는다. */
+    suspend fun send(id: String, input: HandoverInput, screen: String? = null): HandoverReply<Unit> {
         if (!secure) return HandoverReply.InsecureConnection
         val body = oneShotRuntimePost(json.encodeToString(HandoverInput.serializer(), input))
-        return call(request(id, "input")?.post(body)) {}
+        val request = request(id, "input")?.post(body)
+        if (screen != null) request?.header(SCREEN, screen)
+        return call(request) {}
     }
 
     /** 같은 결과는 여러 번 알려도 된다. */
@@ -167,10 +179,12 @@ internal class HandoverClient(
                                 val source = requireNotNull(it.body).source()
                                 require(!source.request(MAX_BYTES + 1))
                                 val wait = it.header("X-Handover-Wait-Ms")?.toLongOrNull() ?: 0
-                                HandoverReply.Ok(read(source.readByteArray()), it.header("X-Handover-Site"), wait)
+                                val value = read(source.readByteArray())
+                                HandoverReply.Ok(value, it.header("X-Handover-Site"), wait, it.header(SCREEN))
                             }.getOrDefault(HandoverReply.Unconfirmed)
                             401, 403 -> HandoverReply.SignInRequired
                             404, 409, 410 -> HandoverReply.Ended
+                            412 -> HandoverReply.Moved
                             400, 422 -> HandoverReply.Rejected
                             else -> HandoverReply.Unconfirmed
                         }
@@ -183,5 +197,6 @@ internal class HandoverClient(
 
     private companion object {
         const val MAX_BYTES = 8L * 1024 * 1024
+        const val SCREEN = "X-Handover-Screen"
     }
 }

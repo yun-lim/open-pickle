@@ -26,6 +26,7 @@ from app.tools.browser_handover import (
     HandoverConflict,
     HandoverEnded,
     HandoverError,
+    HandoverMoved,
     HandoverNotFound,
 )
 from app.tools.browser_session import (
@@ -165,6 +166,8 @@ class Phone(Browser):
         super().__init__(sessions, vault)
         self.tools |= {tool.spec.name: tool for tool in handovers.tools()}
         self.handovers, self.announced = handovers, announced
+        # 마지막으로 받은 그림의 번호. 새 앱은 누를 때 보던 그림의 번호를 함께 보낸다.
+        self.number, self.old_app = None, False
 
     async def ask(self, reason="로그인해 주세요"):
         """넘기고 기다리는 툴 실행과 넘긴 화면을 돌려준다."""
@@ -176,22 +179,23 @@ class Phone(Browser):
                 await running
         return running, self.announced[-1]
 
-    async def send(self, handover, **action):
+    async def send(self, handover, number=None, **action):
         kind = {"tap": s.BrowserTap, "drag": s.BrowserDrag, "text": s.BrowserText, "key": s.BrowserKey,
                 "scroll": s.BrowserScroll, "back": s.BrowserBack}[action["type"]]
-        await self.handovers.send(handover.id, kind(**action))
+        await self.handovers.send(handover.id, kind(**action), None if self.old_app else number or self.number)
 
     async def screen(self, handover):
-        return (await self.handovers.screen(handover.id))[0]
+        image, _, _, self.number = await self.handovers.screen(handover.id)
+        return image
 
     async def look(self, handover):
         """창에 답한 뒤 앱처럼 새 화면을 받고, 연달아 누른 것으로 치지 않을 때까지 기다린다."""
         await self.screen(handover)
         await asyncio.sleep(browser_handover.BEHIND_SECONDS)
 
-    async def tap(self, handover, top, x=0.5):
+    async def tap(self, handover, top, x=0.5, number=None):
         """세로 위치가 top 픽셀인 요소의 가운데."""
-        await self.send(handover, type="tap", x=x, y=(top + 20) / 800)
+        await self.send(handover, number, type="tap", x=x, y=(top + 20) / 800)
 
     async def log_in(self, handover):
         await self.tap(handover, 100)
@@ -470,6 +474,10 @@ async def test_scroll_drag_back_and_windows(phone, shop):  # noqa: F811
     assert Image.open(io.BytesIO(await phone.screen(handover))).size == (840, 1600)
     await phone.send(handover, type="back")
     await settled(lambda: asyncio.sleep(0, phone.window is first))
+    # 닫힌 창의 그림을 보고 누른 것은 남은 창에 전하지 않는다. 앱은 새 그림을 받고 누른다.
+    with pytest.raises(HandoverMoved):
+        await phone.tap(handover, 300)
+    await phone.screen(handover)
     # 사용자가 눌러도 검사 프록시를 지나므로 내부 주소로는 나가지 못한다.
     await phone.tap(handover, 300)
     await settled(lambda: first.evaluate("!location.href.includes('/tools')"))
@@ -1131,7 +1139,7 @@ class App:
         self.phone, self.handover, self.trip = phone, handover, trip
         self.sent = self.settled = 0
         # 보이는 화면을 청할 때까지 끝난 입력의 수
-        self.shown = -1
+        self.shown, self.number = -1, None
         self.refresh = asyncio.Event()
         self.sending = []
 
@@ -1140,8 +1148,9 @@ class App:
             settled_before = self.settled
             await asyncio.sleep(self.trip / 2)
             await self.phone.screen(self.handover)
+            number = self.phone.number
             await asyncio.sleep(self.trip / 2)
-            self.shown = settled_before
+            self.shown, self.number = settled_before, number
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self.refresh.wait(), 1)
             self.refresh.clear()
@@ -1149,11 +1158,12 @@ class App:
     def tap(self, top, x):
         if self.shown == self.sent:
             self.sent += 1
-            self.sending.append(asyncio.ensure_future(self._send(top, x)))
+            self.sending.append(asyncio.ensure_future(self._send(top, x, self.number)))
 
-    async def _send(self, top, x):
+    async def _send(self, top, x, number):
         await asyncio.sleep(self.trip / 2)
-        await self.phone.tap(self.handover, top, x)
+        with contextlib.suppress(HandoverMoved):
+            await self.phone.tap(self.handover, top, x, number)
         await asyncio.sleep(self.trip / 2)
         self.settled += 1
         self.refresh.set()
@@ -1939,6 +1949,122 @@ async def test_waiting_for_the_next_page_is_not_a_failure(phone, shop, monkeypat
     await running
 
 
+ORDER_NOW = '<form action="/paid" method="post"><button style="top:500px">주문하기</button></form>'
+
+
+@pytest.mark.parametrize("old_app", [False, True], ids=["app", "old-app"])
+@pytest.mark.parametrize("moves", ["page", "address"])
+async def test_a_press_on_the_last_screen_does_not_press_the_new_one(phone, shop, held, moves, old_app):  # noqa: F811
+    """앞 화면의 '다음'을 재촉하듯 또 눌러도 새 화면의 같은 자리에 있는 '주문하기'가 눌리지 않는다."""
+    goes = "location = '/slow'" if moves == "page" else """fetch('/slow').then(() => {
+history.pushState(0, '', '/order'); document.body.innerHTML = document.querySelector('template').innerHTML })"""
+    held.other = lambda path: PHONE + (
+        f'<button style="top:500px" onclick="{goes}">다음</button><template>{ORDER_NOW}</template>' if path == "/" else ORDER_NOW
+    )
+    phone.old_app = old_app
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    await phone.screen(handover)
+    await phone.tap(handover, 500)
+    await settled(lambda: asyncio.sleep(0, "GET /slow" in shop[1]))
+    await phone.screen(handover)
+    seen = phone.number
+    if moves == "page":
+        # 다음 페이지가 늦으면 누르기는 그 페이지가 열릴 때까지 기다린다.
+        late = asyncio.ensure_future(phone.tap(handover, 500))
+        await asyncio.sleep(0.3)
+        assert not late.done()
+    held.slow.set()
+    await settled(lambda: asyncio.sleep(0, not phone.window.url.endswith("/")))
+    if moves == "address":
+        late = asyncio.ensure_future(phone.tap(handover, 500))
+    with pytest.raises(HandoverMoved):
+        await late
+    # 새 화면의 그림을 보냈어도, 폰에 닿기 전에 누른 것은 앞 화면을 보고 누른 것이다.
+    await phone.screen(handover)
+    with pytest.raises(HandoverMoved):
+        await phone.tap(handover, 500, number=seen)
+    await asyncio.sleep(0.3)
+    assert "POST /paid" not in shop[1]
+    if old_app:
+        await asyncio.sleep(browser_handover.UNSEEN_SECONDS)
+    await phone.tap(handover, 500)
+    await settled(lambda: asyncio.sleep(0, "POST /paid" in shop[1]))
+    await phone.handovers.finish(handover.id, "done")
+    await running
+
+
+async def test_a_second_enter_does_not_send_the_form_of_the_next_page(phone, shop, held):  # noqa: F811
+    """새 페이지의 칸에 커서가 있으면 엔터가 그 폼을 보낸다. 글을 쓰는 동안 주소만 바뀐 것은 새 페이지가 아니다."""
+    form = """<form action="{}" method="post"><input name="q" autofocus style="top:100px"
+oninput="history.replaceState(0, '', '?q=' + value.length)"><button style="top:500px">다음</button></form>"""
+    held.other = lambda path: PHONE + form.format("/paid" if path == "/slow" else "/slow")
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    await phone.screen(handover)
+    await phone.tap(handover, 100)
+    await phone.send(handover, type="text", text="운동화")
+    await settled(lambda: asyncio.sleep(0, phone.window.url.endswith("?q=3")))
+    await phone.send(handover, type="key", key="Enter")
+    await settled(lambda: asyncio.sleep(0, "POST /slow" in shop[1]))
+    again = asyncio.ensure_future(phone.send(handover, type="key", key="Enter"))
+    await asyncio.sleep(0.3)
+    held.slow.set()
+    with pytest.raises(HandoverMoved):
+        await again
+    await settled(lambda: phone.window.evaluate("location.pathname === '/slow' && document.activeElement.name === 'q'"))
+    await asyncio.sleep(0.3)
+    assert "POST /paid" not in shop[1]
+    await phone.screen(handover)
+    await phone.send(handover, type="key", key="Enter")
+    await settled(lambda: asyncio.sleep(0, "POST /paid" in shop[1]))
+    await phone.handovers.finish(handover.id, "done")
+    await running
+
+
+async def test_a_press_that_was_not_sent_permits_nothing(phone, shop):  # noqa: F811
+    """누르지 않은 것을 새로 열린 사이트를 만진 것으로 치면, 그 사이트가 로그인해 둔 곳을 열 수 있다."""
+    await phone.call("browser_visit", url=f"{shop[0]}/moves")
+    running, handover = await phone.ask()
+    await phone.screen(handover)
+    await phone.tap(handover, 100)
+    await settled(lambda: phone.window.evaluate("location.hostname === 'evil.example'"))
+    with pytest.raises(HandoverMoved):
+        await phone.tap(handover, 100)
+    trail = phone.sessions._sessions["conv_test"].window.trail
+    assert "evil.example" not in trail
+    await phone.screen(handover)
+    await phone.tap(handover, 100)
+    assert "evil.example" in trail
+    await phone.handovers.finish(handover.id, "done")
+    await running
+
+
+async def test_a_picture_taken_while_the_address_changes_is_taken_again(phone, shop, monkeypatch):  # noqa: F811
+    """바뀐 화면이 그려졌는데 앞 화면의 번호를 붙이면, 그것을 보고 누른 것을 버리게 된다."""
+    shoot, changes = BrowserHandovers._shoot, iter(range(1))
+
+    async def changing(cdp):
+        shot = await shoot(cdp)
+        for n in itertools.islice(changes, 1):
+            await phone.window.evaluate(f"history.pushState(0, '', '/step{n}')")
+        return shot
+
+    monkeypatch.setattr(test_browser_session, "page_for", lambda *_: PHONE + ORDER_NOW)
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    monkeypatch.setattr(BrowserHandovers, "_shoot", staticmethod(changing))
+    await phone.screen(handover)
+    await phone.tap(handover, 500)
+    await settled(lambda: asyncio.sleep(0, "POST /paid" in shop[1]))
+    # 쉬지 않고 주소를 바꾸는 페이지도 그림은 준다.
+    changes = itertools.count()
+    async with asyncio.timeout(3):
+        await phone.screen(handover)
+    await phone.handovers.finish(handover.id, "done")
+    await running
+
+
 async def test_the_site_name_follows_the_page(phone, shop):  # noqa: F811
     await phone.call("browser_visit", url=f"{shop[0]}/moves")
     running, handover = await phone.ask()
@@ -2077,6 +2203,10 @@ def test_chat_hands_the_screen_over_and_goes_on(deepseek, shop, caplog):  # noqa
         screen = client.get(f"{one}/screen")
         assert (screen.headers["content-type"], screen.headers["cache-control"]) == ("image/jpeg", "no-store")
         assert (screen.headers["x-handover-site"], screen.headers["x-handover-wait-ms"]) == ("shop.example", "0")
+        number = screen.headers["x-handover-screen"]
+        assert number == "1"
+        unseen = client.post(f"{one}/input", json={"type": "tap", "x": 0.5, "y": 0.4}, headers={"X-Handover-Screen": "7"})
+        assert (unseen.status_code, unseen.headers["cache-control"]) == (412, "no-store")
         for action in (
             {"type": "tap", "x": 0.5, "y": 0.15},
             {"type": "text", "text": USER_ID},
@@ -2084,7 +2214,7 @@ def test_chat_hands_the_screen_over_and_goes_on(deepseek, shop, caplog):  # noqa
             {"type": "text", "text": PASSWORD},
             {"type": "tap", "x": 0.5, "y": 0.4},
         ):
-            sent_input = client.post(f"{one}/input", json=action)
+            sent_input = client.post(f"{one}/input", json=action, headers={"X-Handover-Screen": number})
             assert (sent_input.status_code, sent_input.content) == (204, b"")
         for wrong in ({"type": "tap", "x": 2, "y": 0}, {"type": "key", "key": "F5"}, {"type": "text"},
                       {"type": "text", "text": PASSWORD * 1000}):
