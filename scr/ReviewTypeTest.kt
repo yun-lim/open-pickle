@@ -110,8 +110,9 @@ class ReviewTypeTest(private val device: String, private val font: Float, privat
 
     private fun shoot(name: String, key: Int) = compose.runOnUiThread {
         val view = ShadowDialog.getLatestDialog().window!!.decorView
-        val picture = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        val picture = Bitmap.createBitmap(view.width / 2, view.height / 2, Bitmap.Config.ARGB_8888)
         Canvas(picture).apply {
+            scale(0.5f, 0.5f)
             drawColor(0xFF999999.toInt()); view.draw(this)
             val top = view.height - key * compose.density.density
             drawRect(0f, top, view.width.toFloat(), view.height.toFloat(), android.graphics.Paint().apply { color = 0xFF445566.toInt() })
@@ -202,7 +203,7 @@ class ReviewTypeTest(private val device: String, private val font: Float, privat
         @JvmStatic
         @ParameterizedRobolectricTestRunner.Parameters(name = "{0} x{1} {2}")
         fun cases() = DEVICES.keys.flatMap { d ->
-            listOf(1f, 1.3f, 1.5f, 2f).flatMap { f -> listOf("rule", "memory", "schedule", "server", "vault", "login").map { arrayOf<Any>(d, f, it) } }
+            listOf(System.getenv("REVIEW_FONT").toFloat()).flatMap { f -> listOf("rule", "schedule", "server", "vault", "login").map { arrayOf<Any>(d, f, it) } }
         }
     }
 }

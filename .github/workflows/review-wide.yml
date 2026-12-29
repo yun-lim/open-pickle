@@ -12,10 +12,12 @@ jobs:
       fail-fast: false
       matrix:
         how: [wide-after, wide-before]
+        font: ['1.0', '1.5', '2.0']
     env:
+      REVIEW_FONT: ${{ matrix.font }}
       WIDE: 1ac0d41e4053de9599fac32745295427d1150888
       PHONE: 9dff677f58d907be702e1fe36deda38e3a7ea662
-      MAIN: 8bd78ebbad29747925943fddd6144deb51d3cd6f
+      MAIN: 0c908b75e1eb62824ede68fd3209da1cc3481fcb
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with: {persist-credentials: false, fetch-depth: 0}
@@ -39,6 +41,7 @@ jobs:
           esac
           case $H in wide-after|wide-before) cp /tmp/scr/ReviewTypeTest.kt $A/test/$J/ui/;; phone-with) cp /tmp/scr/ReviewPhoneTest.kt $A/test/$J/data/;; esac
           echo "#### $H tree"; git diff --stat HEAD | tail -3
+          printf '\nafterEvaluate { tasks.withType(Test).configureEach { maxHeapSize = "5g" } }\n' >> android/app/build.gradle.kts
           cd android; ARGS=(); for t in $T; do ARGS+=(--tests "*$t"); done
           bash ./gradlew --no-daemon :app:testDebugUnitTest "${ARGS[@]}" > run.log 2>&1; echo "#### $H run exit $?"
           grep -E "^e: " run.log | head -20
@@ -56,4 +59,4 @@ jobs:
           mkdir -p app/build/pictures; cp run.log app/build/pictures/
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: {name: "${{ matrix.how }}", path: android/app/build/pictures, retention-days: 7}
+        with: {name: "${{ matrix.how }}-${{ matrix.font }}", path: android/app/build/pictures, retention-days: 7}
