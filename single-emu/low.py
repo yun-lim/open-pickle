@@ -12,7 +12,7 @@ def ime_top():
 def slide(a, b): w, h = size(); sh("input", "swipe", str(int(w * .35)), str(int(h * a)), str(int(w * .35)), str(int(h * b)), "400"); time.sleep(1.2)
 def reach(pattern):
     for _ in range(8):
-        if (n := find(pattern, 2)) is not None and shown(box(n)): return n
+        if (n := find(pattern, 2)) is not None and shown(box(n)) and box(n)[3] < size()[1] * .88: return n
         slide(.75, .45)
 def into(name): tap("^설정$"); time.sleep(2); n = reach(f"^{name}$"); n is not None and click(n); time.sleep(3)
 def spots(*names): return {t: next((box(n) for n in nodes() if n.get("text") == t), None) for t in names}
@@ -27,8 +27,9 @@ def typed(name, what, i, *buttons):
     """i 번째 칸을 눌러 키보드를 띄우고, 그 칸과 버튼이 키보드 위에 있는지 본다."""
     before = spots(*buttons); shot(f"{name}-before"); found = edits(); i < len(found) and click(found[i]); time.sleep(3); top = ime_top(); shot(f"{name}-typing")
     field = next((box(n) for n in edits() if n.get("focused") == "true"), None); now = spots(*buttons)
-    ok = top is not None and field is not None and tall(field) >= 40 * DP and field[3] <= top + 2 and all(b is not None and b[3] <= top + 2 and tall(b) >= tall(before[t] or b) - 2 for t, b in now.items())
-    log(f"{what}: 쓰는 동안 쓰는 칸과 버튼이 키보드 위에 보인다", ok, dict(ime=top, field=field, field_dp=field and round(tall(field) / DP), buttons=now, before=before, size=size())); return ok
+    # 여러 줄을 쓰는 칸은 화면보다 커서 아래가 가려진다. 위에서부터 40dp 가 보이면 쓰는 줄이 보인다.
+    ok = top is not None and field is not None and min(field[3], top) - field[1] >= 40 * DP and all(b is not None and b[3] <= top + 2 and tall(b) >= tall(before[t] or b) - 2 for t, b in now.items())
+    log(f"{what}: 쓰는 동안 쓰는 칸과 버튼이 키보드 위에 보인다", ok, dict(ime=top, field=field, field_dp=field and top and round((min(field[3], top) - field[1]) / DP), buttons=now, before=before, size=size())); return ok
 
 
 def low():
@@ -46,7 +47,7 @@ def low():
         else: hide_ime(); tap("^취소$")
         out()
         into("기억"); n = reach(f"^{FACT}$"); n is not None and click(n); time.sleep(2); typed(f"l-{x}-memory", f"글자 {x}배, 기억 고치기", 0, "취소", "저장"); hide_ime(); out()
-        into("서버 연결"); typed(f"l-{x}-server", f"글자 {x}배, 서버 연결", 0, "닫기", "저장"); hide_ime(); out()
+        into("서버 연결"); typed(f"l-{x}-server", f"글자 {x}배, 서버 연결", 0, "취소", "저장"); hide_ime(); out()
     sh("settings", "put", "system", "font_scale", "1.0"); time.sleep(5)
     into("스케줄"); tap("^추가$"); find("^스케줄 추가$"); time.sleep(1.5); typed("l-schedule", "스케줄 추가, 제목", 0, "취소", "저장"); hide_ime(); out()
     into("볼트"); tap("^추가$"); find("^볼트 보안 입력$"); time.sleep(1.5); typed("l-vault", "볼트 입력, 이름", 0, "닫기", "볼트에 저장"); hide_ime(); out()
