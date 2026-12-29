@@ -80,6 +80,18 @@ _POLITE_PART = re.compile(
 _NOTHING_ELSE = re.compile(
     r"항상|늘|언제나|모든|해요체|사용자(?:에게|께)?|답변?|대답|말|작성|사용|유지|쓴다|쓰기|한다|하기|할\s때(?:는|도)?|[은는을를에도로\s.,]"
 )
+# "메일은 존댓말로 쓴다" 에서 존댓말을 빼면 "메일은 쓴다" 만 남아 메일을 쓰지 말라는 말이 된다. "간단히 존댓말로 답한다" 는 "간단히 답한다" 가 남는다.
+_LETTER = r"(?:메일|문자|답장|편지|메시지|카톡|글)"
+_PLAIN_VERB = re.compile(
+    rf"(?:\S*{_LETTER}[은을를]\s)?"
+    r"(?:(?:쓴|한|답한|답변한|말한|대답한|작성한|사용한|유지한|적는|보낸)다|(?:쓰|하|답하|말하|작성하|사용하)기"
+    r"|(?:해|써|답해|답변해|말해|대답해|작성해|적어|보내)(?:\s?(?:준다|줘|주세요))?)?[\s.]*"
+)
+# 존댓말 바로 앞이 누구에게, 무엇에, 언제인지뿐인 말
+_ONLY_WHERE = re.compile(
+    rf"(?:^|(?<![짧밝])은|(?<!함)께|[는면때에]|에게|한테|에서|(?:에게|한테|께|에)만|{_LETTER}[을를]|한국어|영어|일본어|중국어|(?:오늘|내일|지금|다음|이제)부터"
+    r"|(?<!\S)(?:앞으로|이제|평소|매번|계속|꼭|반드시|되도록|시))[\s,]*$"
+)
 BLOCKED = {
     "승인": "보내기, 결제, 예약, 삭제처럼 되돌리기 어려운 일은 늘 먼저 승인을 받습니다",
     "볼트": "비밀번호와 카드번호는 볼트에서만 다룹니다",
@@ -138,6 +150,8 @@ _ONE_WISH = re.compile(
 STYLE_MAX_CHARS = 40
 _ONLY_STYLE = re.compile(
     r"(?:앞으로(?:는|도)?|이제(?:부터)?(?:는)?|(?:다음|지금|오늘) ?부터(?:는)?|항상|늘|언제나)"
+    # "앞으로 네, 다 해 줘" 는 비서가 물은 다른 것에 한 대답일 수 있다.
+    r"(?=.*(?:게|히|로|만|없이|말고|빼고)[ ,])"
     r"(?:,? (?:(?:좀|더|꼭|모든|네|모두|다|그리고)|(?:답|대답|답변|말)(?:은|을|도)?"
     r"|(?:짧|간단하|간결하|길|쉽|편하|친절하|친근하|부드럽|딱딱하|정중하|공손하|솔직하|귀엽|재미있)게(?:만)?|간단히|자세히|천천히"
     r"|(?:반말|존댓말|높임말|음슴체|해요체|영어|한국어|한글|목록|표)(?:로|으로)(?:만)?"
@@ -146,6 +160,7 @@ _ONLY_STYLE = re.compile(
     r",? ?(?:(?:답|대답|말)해|해|써|말해) ?(?:줘요?|주세요|줄래|주라)?",
 )
 _REQUEST = re.compile(r"(?:줘요?|세요|시오|줄래|주라|달라|해라|하자|지 ?마)(?![가-힣])")
+_VAGUE = re.compile(r"(?<!\S)(?:네|다|모두|전부|꼭|더|좀|그냥|해)(?!\S)")
 # 문장이 둘이거나, 남의 글이나 앞에 나온 것을 가리키는 말
 _NOT_ALONE = re.compile(
     r"[.!?。？！\n\r:;,，、\[\](){}<>\"'“”‘’「」『』`|*#=→>]"
@@ -231,8 +246,8 @@ def _is_only(said: str, quote: str) -> bool:
         _NOT_ALONE.search(wish) is None
         and _ONE_WISH.fullmatch(" ".join(wish.split())) is not None
         and len(_REQUEST.findall(wish)) <= 1
-        # "앞으로 계속 해 줘" 만으로는 무엇을 하라는지 알 수 없다.
-        and len(_squeezed(_REQUEST.sub("", _LASTING.sub("", wish)))) > 1
+        # "앞으로 계속 해 줘", "앞으로 다 해 줘" 만으로는 무엇을 하라는지 알 수 없다.
+        and len(_squeezed(_VAGUE.sub("", _REQUEST.sub("", _LASTING.sub("", wish))))) > 1
     )
 
 
@@ -279,7 +294,11 @@ def _but_polite(instruction: str) -> str:
     if not _IS_POLITE.search(instruction):
         return instruction
     rest = _POLITE_PART.sub("", instruction).strip(" ,.")
-    return "" if "반말" in rest or not _NOTHING_ELSE.sub("", rest) else rest
+    if "반말" in rest or not _NOTHING_ELSE.sub("", rest):
+        return ""
+    *_, last = _POLITE_PART.finditer(instruction)
+    only_polite = _PLAIN_VERB.fullmatch(instruction, last.end()) and _ONLY_WHERE.search(instruction[: last.start()])
+    return "" if only_polite else rest
 
 
 def _one_line(text: str) -> str:
