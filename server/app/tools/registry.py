@@ -164,6 +164,8 @@ class Tool:
     tells: bool = False
     # 찾기만 하는 툴의 실패(앞)를 다른 툴(뒤)이 메웠는지. 찾던 것을 찾아왔으면 답 끝에 하지 못했다고 적지 않는다.
     found_elsewhere: Callable[[ToolOutcome, ToolOutcome], bool] | None = None
+    # 돌려준 글을 대화의 툴 기록에 남기지 않는다. 다음 답은 불렀다는 것만 본다.
+    private: bool = False
     # 승인을 묻기 전에 실행할 수 있는 요청인지 확인한다. 안 되면 ToolError 를 던진다. 카드를 돌려주면 describe 대신 쓴다.
     check: Callable[[dict[str, Any]], Awaitable[Card | None]] | None = None
     # 승인 카드의 제목을 인자에 맞게 만든다. 없으면 title 을 쓴다.

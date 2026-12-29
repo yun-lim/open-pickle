@@ -19,6 +19,7 @@ import com.openpickle.app.data.ConnectorState
 import com.openpickle.app.data.JobListState
 import com.openpickle.app.data.MemoryClient
 import com.openpickle.app.data.MemoryListState
+import com.openpickle.app.data.PhoneSettingsStore
 import com.openpickle.app.data.RuleClient
 import com.openpickle.app.data.RuleListState
 import com.openpickle.app.data.RuntimeApiClient
@@ -34,7 +35,7 @@ import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
 /** 설정과 거기서 여는 화면. */
-internal enum class SettingsPage { Home, Schedules, Jobs, Memories, Rules, Google, Vault, Conversation, Server }
+internal enum class SettingsPage { Home, Schedules, Jobs, Memories, Rules, Google, Vault, Conversation, Server, Phone }
 
 /** 설정의 줄마다 보일 지금 상태. 아직 모르거나 읽지 못했으면 null 이고 아무것도 보이지 않는다. */
 internal class SettingsStatus {
@@ -51,6 +52,7 @@ internal class SettingsStatus {
     var google by mutableStateOf<String?>(null)
     var vault by mutableStateOf<String?>(null)
     var server by mutableStateOf<String?>(null)
+    var phone by mutableStateOf<String?>(null)
 }
 
 private fun countText(count: Int) = if (count == 0) "없음" else "${count}개"
@@ -106,6 +108,7 @@ internal fun SettingsSheets(
     onSave: (ConnectionSettings) -> Unit,
     onConversationDeleted: () -> Unit,
     onOpenResult: (String) -> Unit,
+    http: OkHttpClient = remember { OkHttpClient() },
     notificationRow: @Composable () -> Unit,
 ) {
     val close = { onOpen(null) }
@@ -114,7 +117,6 @@ internal fun SettingsSheets(
         return
     }
     val back = { onOpen(SettingsPage.Home) }
-    val http = remember { OkHttpClient() }
     val api = remember(saved) { RuntimeApiClient(saved.runtimeUrl, saved.apiToken) }
     val schedules = remember(saved) { ScheduleListClient(saved, http) }
     val memories = remember(saved) { MemoryClient(saved, http) }
@@ -124,7 +126,9 @@ internal fun SettingsSheets(
     val status = remember(saved) { SettingsStatus() }
     when (page) {
         SettingsPage.Home -> {
+            val context = LocalContext.current
             LaunchedEffect(status) {
+                status.phone = PhoneSettingsStore(context).statusText()
                 coroutineScope {
                     launch {
                         val listed = schedules.list()
@@ -163,6 +167,7 @@ internal fun SettingsSheets(
             ConversationSheet(records, onConversationDeleted, back, close)
         }
         SettingsPage.Server -> ConnectionSettingsDialog(saved, onSave, back, close)
+        SettingsPage.Phone -> PhoneSheet(back, close)
     }
 }
 
@@ -191,6 +196,7 @@ private fun SettingsSheet(
         SettingsRow(R.drawable.ic_lock, "볼트", "비밀번호, 카드, 주소", status.vault) { onOpen(SettingsPage.Vault) }
         SettingsRow(R.drawable.ic_chat, "대화", "내보내기, 모두 지우기", null) { onOpen(SettingsPage.Conversation) }
         SettingsRow(R.drawable.ic_server, "서버 연결", "서버 주소와 토큰", status.server) { onOpen(SettingsPage.Server) }
+        SettingsRow(R.drawable.ic_search, "폰에서 찾기", "폰의 연락처와 캘린더", status.phone) { onOpen(SettingsPage.Phone) }
     }
 }
 
