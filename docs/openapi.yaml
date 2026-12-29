@@ -1680,6 +1680,15 @@ paths:
           schema:
             type: string
           description: OPEN_PICKLE_API_TOKEN. 틀리면 close code 4401 로 종료됩니다.
+        - name: X-App
+          in: header
+          required: false
+          schema:
+            type: string
+            enum: [mac]
+          description: |
+            맥 앱이면 `mac` 입니다. 이 연결은 아래 두 헤더를 적어도 보지 않고, 폰 앱이 마지막으로 알린 것을 그대로 둡니다.
+            받는 이벤트와 토큰 검사는 폰 앱과 같습니다.
         - name: X-App-Cards
           in: header
           required: false
