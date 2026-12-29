@@ -187,7 +187,8 @@ SEARCH_KEYS = ("query", "q", "keyword", "search_query")
 # 답의 모양. SYSTEM_PROMPT 에 두면 모델이 찾아보지 않고 바로 답하는 일이 늘어, 첫 단계에서 툴을 부른 뒤에만 보낸다.
 ANSWER_SHAPE = (
     "답에서는 놓치면 안 되는 결론·숫자·날짜·이름만 **굵게** 하되 많아야 다섯 곳이고, 표 안과 한두 문장짜리 답에는 "
-    "쓰지 않는다. 긴 답은 짧은 소제목(##)으로 나눈다. 메일과 일정에 넣는 글에는 서식을 쓰지 않는다."
+    "쓰지 않는다. 긴 답은 짧은 소제목(##)으로 나눈다. 메일과 일정에 넣는 글에는 서식을 쓰지 않는다. "
+    "웹페이지에서 읽은 영업시간, 가격, 재고는 바뀔 수 있으니 본 날짜와 곳을 답에 한 번만 짧게 적는다(예: '12월 29일 홈페이지 기준')."
 )
 ANSWER_NOW = (
     "이제 툴을 쓸 수 없다. 지금까지 확인한 것으로 바로 답한다. "
@@ -841,7 +842,7 @@ async def run_agent(
 
     async def more_words(clock: asyncio.Timeout, finishing: bool) -> More | None:
         nonlocal asked, asks_file, ordered, timed, read_untrusted, pictures, quick, user_file
-        nonlocal counted_from, recounts, tokens, wrap_up_from
+        nonlocal counted_from, look_back_at, recounts, tokens, wrap_up_from
         if on_more is None:
             return None
         async with _off_the_clock(clock):
@@ -849,6 +850,9 @@ async def run_agent(
         if more is not None:
             more = replace(more, messages=[*map(_no_rules_block, more.messages)])
             quick = False
+            # 이어서 부탁한 것을 찾기 전에, 앞의 부탁을 찾은 것만 보고 답하지 않게 한다.
+            searched.clear()
+            look_back_at = SEARCHES_AT
             if in_back and recounts < MAX_RECOUNTS:
                 counted_from, recounts, tokens, wrap_up_from = number, recounts + 1, 0, None
                 clock.reschedule(asyncio.get_running_loop().time() + limits.max_seconds)
@@ -1187,7 +1191,7 @@ async def run_agent(
                     if outcome.ok:
                         done.append(registry.title(call.name))
                         if words := searched_for(tool, call.arguments):
-                            searched.append(words[:SEARCHED_CHARS])
+                            searched.append(without_rules_name(words)[:SEARCHED_CHARS])
                         if call.name in (CREATE_FILE, START_JOB, *MEDIA_TOOLS):
                             file.over()
                         if call.name == CREATE_FILE and CREATE_FILE not in changed:
