@@ -43,6 +43,14 @@ class VaultListClientTest {
     }
 
     @Test
+    fun `인증 앱 설정 키도 저장했는지 안다`() = runBlocking {
+        val state = client(200, """{"items":[
+            {"id":"vlt_1","kind":"login","label":"a","domains":["a.com"],"fields":["password","totp","username"]},
+            {"id":"vlt_2","kind":"login","label":"b","domains":["b.com"],"fields":["password","username"]}]}""").list()
+        assertEquals(listOf(true, false), (state as VaultListState.Available).items.map { it.hasKey })
+    }
+
+    @Test
     fun `목록을 읽지 못한 이유를 나눈다`() = runBlocking {
         assertEquals(VaultListState.Available(emptyList()), client(200, """{"items":[]}""").list())
         assertEquals(VaultListState.Disabled, client(503, disabled).list())

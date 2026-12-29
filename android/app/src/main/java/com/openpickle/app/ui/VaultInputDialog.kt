@@ -225,7 +225,7 @@ internal fun VaultInputDialog(client: VaultInputClient, item: VaultItem? = null,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                         )
                     }
-                    if (item != null && TOTP.name in item.fields && result != VaultSave.Saved) {
+                    if (item?.hasKey == true && result != VaultSave.Saved) {
                         if (removeKey) Notice("저장하면 인증 앱 설정 키를 지웁니다. 그 뒤로는 인증번호를 직접 넣습니다.", MaterialTheme.colorScheme.onSurface)
                         PlainTextButton(
                             if (removeKey) "설정 키를 지우지 않기" else "저장해 둔 설정 키 지우기",
