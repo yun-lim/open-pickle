@@ -38,6 +38,7 @@ from .store import (
 )
 from .tools.addresses import KnownAddresses, find_addresses
 from .tools.memory import DISPLAY_ZONE
+from .tools.phone import PHONE_TOOLS
 from .tools.registry import Tool, ToolError, ToolRegistry
 from .tools.schedules import SCHEDULING_TOOLS, asked_at
 from .turns import Answer, Said
@@ -180,7 +181,7 @@ class Job:
         대신 ask_user 가 있고, 물은 뒤에는 그것만 남아 답을 쓰고 끝낸다.
         """
         tools = registry.without(
-            IMPROVE, *JOB_TOOLS, CHANGE_JOB, *MEDIA_TOOLS, *LEARN_TOOLS, *SCHEDULING_TOOLS, *RULE_TOOLS
+            IMPROVE, *JOB_TOOLS, CHANGE_JOB, *MEDIA_TOOLS, *LEARN_TOOLS, *SCHEDULING_TOOLS, *RULE_TOOLS, *PHONE_TOOLS
         )
 
         async def ask(arguments: dict[str, Any]) -> str:

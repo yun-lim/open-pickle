@@ -9,17 +9,20 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
+from app import schemas as s
 from app.agent import DROP_LEARNED as DROP
-from app.agent import LEARN
+from app.agent import LEARN, LEARN_TOOLS
 from app.answer_check import find_claim
-from app.jobs import JOB_RECORD
+from app.jobs import JOB_RECORD, Job, JobOrigin
 from app.learning import HOW_TO_DROP, NOTHING_FOUND, OFFER, PICK_PROMPT, count_letters
 from app.main import _offer_learning
 from app.router import build_default_router
 from app.router.line import Work, working_on
 from app.store import MAIN_CONVERSATION_ID as MAIN
+from app.tools.addresses import KnownAddresses
 from app.tools.google_mail import Received
 from app.tools.memory import DISPLAY_ZONE, GUESSED
+from app.tools.phone import PHONE_TOOLS
 
 from .test_agent import KEY, chat, text_reply, tool_reply
 from .test_background_jobs import messages, wait_for_job
@@ -431,6 +434,25 @@ def test_it_reads_and_keeps_only_so_much_and_gives_way_to_chat(pickle, google, m
     assert len([r for r in google.sent("GET") if "/messages/" in r.url.path]) == 6
     assert len(memories(client)) == 1 and "햇빛문구" in listed(sent)[0] and "바람책방" not in listed(sent)[0]
     assert works == [Work.JOB]
+
+
+def test_it_reads_google_only_and_never_the_phone(pickle, google, monkeypatch):
+    google.meet("필라테스", 1, 8, 15)
+    client, sent = pickle(*GO, picks=[PILATES])
+    runtime, asked = client.app.state.runtime, []
+    runtime.phone.connected("contacts=on, calendar=on")
+
+    async def look(kind, **query):
+        asked.append(kind)
+        return s.PhoneAnswer(status="found")
+
+    monkeypatch.setattr(runtime.phone, "_ask", look)
+    assert "일정 3개를 봤습니다" in learn(client, "내 일정 보고 나에 대해 알아 둬")
+    assert asked == [] and listed(sent)
+    # 맡긴 일과 예약 실행은 폰도 보지 않고, 알아 두기를 시작하지도 못한다.
+    job = Job("task_1", "조사", "조사해 줘", JobOrigin(MAIN, "msg_1", KnownAddresses()))
+    in_back = {tool.spec.name for tool in job.tools(runtime.tools).tools}
+    assert in_back.isdisjoint({*PHONE_TOOLS, *LEARN_TOOLS}) and "calendar_list_events" in in_back
 
 
 def test_it_stops_when_reading_takes_too_long(pickle, google, monkeypatch):

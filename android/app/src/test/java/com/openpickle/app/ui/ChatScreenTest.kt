@@ -7,6 +7,7 @@ import android.content.DialogInterface
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Looper
@@ -41,6 +42,7 @@ import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.HandoverClient
 import com.openpickle.app.data.RuntimeApiClient
 import com.openpickle.app.ui.theme.OpenPickleTheme
+import java.io.IOException
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -258,7 +260,7 @@ class ChatScreenTest {
     }
 
     @Test
-    @Config(shadows = [HeldRetriever::class])
+    @Config(shadows = [HeldRetriever::class, UnreadablePicture::class])
     fun `영상을 올리는 동안 몇 번째 장면인지 보이고, 빼면 남은 장면을 뽑지도 보내지도 않는다`() {
         val uri = Uri.parse("content://picked/video/7")
         Robolectric.setupContentProvider(SentVideoTest.Gallery::class.java, "picked")
@@ -2311,6 +2313,14 @@ class ChatScreenTest {
     }
 }
 
+/** 읽을 수 없는 사진에 폰처럼 IOException 을 낸다. 시험의 그래픽은 NullPointerException 을 내고, 그 오류가 뒤의 다른 시험을 깨뜨린다. */
+@Implements(ImageDecoder::class)
+object UnreadablePicture {
+    @Implementation
+    @JvmStatic
+    fun decodeBitmap(source: ImageDecoder.Source, listener: ImageDecoder.OnHeaderDecodedListener): Bitmap = throw IOException()
+}
+
 /** 장면을 뽑는 데 오래 걸리는 영상. [hold] 로 정한 장면에서 [release] 할 때까지 멈춘다. */
 @Implements(MediaMetadataRetriever::class)
 class HeldRetriever : ShadowMediaMetadataRetriever() {
@@ -2363,6 +2373,11 @@ internal class ChatServer {
 
     /** 앱이 연결하면서 그릴 수 있다고 알린 카드. */
     @Volatile private var appCards = ""
+
+    /** 앱이 연결하면서 폰에서 볼 수 있다고 알린 것과, 폰에서 찾아 돌려준 답. */
+    @Volatile var appPhone = ""
+        private set
+    val phoneAnswers = CopyOnWriteArrayList<String>()
     private val status = ConcurrentHashMap<String, String>()
     /** 맡긴 일의 제목과 지금까지 한 일. */
     private val jobs = ConcurrentSkipListMap<String, Pair<String, List<String>>>()
@@ -2596,6 +2611,9 @@ internal class ChatServer {
         emit("vault.login.requested", """{"login":${loginJson(id)}}""")
     }
 
+    fun askPhone(id: String, name: String) =
+        emit("phone.lookup.requested", """{"lookup":{"id":"$id","kind":"contacts","names":["$name"],"start":null,"end":null,"query":"","limit":10}}""")
+
     /** 다른 기기에서 끝냈거나, 이 앱이 끝낸 답보다 이벤트가 먼저 왔다. */
     fun endHandover(id: String) {
         handovers = without(handovers, id)
@@ -2669,8 +2687,10 @@ internal class ChatServer {
         val path = target.removePrefix("/api/v1").substringBefore('?')
         log += "$method $path" + if ("execution=" in target) "?execution" else ""
         if (path == "/ws/chat") appCards = headers["x-app-cards"].orEmpty()
+        if (path == "/ws/chat") appPhone = headers["x-app-phone"].orEmpty()
         if (path == "/ws/chat") return stream(call, headers.getValue("sec-websocket-key"))
         val body = String(input.readNBytes(headers["content-length"]?.toInt() ?: 0))
+        if (path.startsWith("/phone/lookups/")) phoneAnswers += body
         if (path == "/conversations/main" || path == "/chat/messages") gone = false
         val missing = gone && path.startsWith("/conversations/") || !canFind && (path.endsWith("/search") || path.endsWith("/files"))
         val reply = when {
