@@ -29,6 +29,8 @@ STATES = ("on", "ask", "off")
 
 # 앱이 답하기를 기다리는 시간. 연결이 잠깐 끊겼으면 그 안에 다시 붙은 앱이 찾는다.
 ANSWER_SECONDS = 10.0
+# 연결한 폰이 없을 때 기다리는 시간. 맥에서 물으면 폰은 꺼져 있을 수 있다. 막 끊긴 앱은 1초, 다시 2초 뒤에 연결해 본다.
+AWAY_SECONDS = 3.0
 # 폰에 권한 창이 떠 있는 동안 기다리는 시간
 ASKING_SECONDS = 60.0
 MAX_NAMES = 5
@@ -41,11 +43,11 @@ MAX_EVENTS = 50
 NOT_SEEN = "없다는 뜻이 아니니 없다고 하지 말고, 못 봤다고 까닭과 함께 짧게 답하세요. 이번 답에서는 다시 부르지 마세요"
 NO_ANSWER = f"폰의 앱이 답하지 않아 폰의 {{}}를 보지 못했습니다. 앱이 꺼져 있거나 연결이 끊겼을 수 있습니다. {NOT_SEEN}"
 NOT_PRESSED = f"폰에 뜬 권한 창에 사용자가 답하지 않아 폰의 {{}}를 보지 못했습니다. {NOT_SEEN}"
-OLD_APP = f"사용자의 앱이 폰의 {{}}를 찾지 못하는 옛 앱입니다. 앱을 업데이트하면 볼 수 있습니다. {NOT_SEEN}"
+OLD_APP = f"폰의 앱이 {{}}를 찾지 못하는 옛 앱입니다. 앱을 업데이트하면 볼 수 있습니다. {NOT_SEEN}"
 WHY_NOT = {
-    "denied": f"사용자가 폰의 {{}} 권한을 허용하지 않아 보지 못했습니다. 앱 설정의 '폰에서 찾기' 에서 켤 수 있다고만 알리고 켜 달라고 조르지 마세요. {NOT_SEEN}",
-    "off": f"사용자가 앱 설정의 '폰에서 찾기' 에서 {{}}를 꺼 두어 보지 못했습니다. {NOT_SEEN}",
-    "closed": f"아직 권한을 허용받지 않았는데 앱이 화면에 없어 묻지 못했고, 폰의 {{}}를 보지 못했습니다. 앱을 열고 다시 말해 달라고 하세요. {NOT_SEEN}",
+    "denied": f"사용자가 폰의 {{}} 권한을 허용하지 않아 보지 못했습니다. 폰 앱 설정의 '폰에서 찾기' 에서 켤 수 있다고만 알리고 켜 달라고 조르지 마세요. {NOT_SEEN}",
+    "off": f"사용자가 폰 앱 설정의 '폰에서 찾기' 에서 {{}}를 꺼 두어 보지 못했습니다. {NOT_SEEN}",
+    "closed": f"아직 권한을 허용받지 않았는데 앱이 화면에 없어 묻지 못했고, 폰의 {{}}를 보지 못했습니다. 폰에서 앱을 열고 다시 말해 달라고 하세요. {NOT_SEEN}",
     "failed": f"폰이 {{}}를 읽다가 실패해 보지 못했습니다. {NOT_SEEN}",
 }
 NOBODY = "폰의 연락처를 모두 봤지만 맞는 사람이 없습니다. 다르게 저장했을 수 있으니 무엇으로 찾았는지 알리고, 어떤 이름으로 저장했는지 물으세요"
@@ -85,12 +87,21 @@ class PhoneLookups:
         self._lookups: dict[str, _Lookup] = {}
         # 마지막으로 연결한 앱이 볼 수 있는 것과 그 상태. 옛 앱이면 비어 있고, 서버를 켠 뒤 아직 연결한 앱이 없으면 None 이다.
         self._app: dict[str, str] | None = None
+        # 지금 열려 있는 폰의 연결
+        self._open = 0
 
     # --- 앱 쪽 ---
 
     def connected(self, header: str | None) -> None:
         told = dict(part.strip().split("=", 1) for part in (header or "").split(",") if "=" in part)
         self._app = {kind: told[kind] for kind in _NAMES if told.get(kind) in STATES}
+        self._open += 1
+        for lookup in self._lookups.values():
+            if not lookup.asking and lookup.clock is not None and not lookup.clock.expired():
+                lookup.clock.reschedule(asyncio.get_running_loop().time() + ANSWER_SECONDS)
+
+    def left(self) -> None:
+        self._open -= 1
 
     def waiting(self) -> list[s.PhoneLookup]:
         """앱의 답을 기다리는 것. 막 연결한 앱에 다시 알린다."""
@@ -134,8 +145,10 @@ class PhoneLookups:
             s.PhoneLookup(id=new_id("phl"), kind=kind, **query), asyncio.get_running_loop().create_future()
         )
         self._lookups[lookup.info.id] = lookup
+        # 서버를 켠 뒤 아직 연결한 폰이 없으면 다시 연결하는 중일 수 있어 다 기다린다.
+        away = self._app is not None and not self._open
         try:
-            async with asyncio.timeout(ANSWER_SECONDS) as lookup.clock:
+            async with asyncio.timeout(AWAY_SECONDS if away else ANSWER_SECONDS) as lookup.clock:
                 await self._announce(lookup.info)
                 answer = await lookup.answer
         except TimeoutError:

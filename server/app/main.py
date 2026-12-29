@@ -5104,7 +5104,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         await websocket.accept()
         # 맥 앱은 로그인 카드를 채우거나 폰 안을 찾지 못한다. 폰이 알린 것을 지우지 않는다.
-        if websocket.headers.get("x-app") != "mac":
+        on_phone = websocket.headers.get("x-app") != "mac"
+        if on_phone:
             rt.app_cards = frozenset(websocket.headers.get("x-app-cards", "").split(","))
             rt.phone.connected(websocket.headers.get(PHONE_HEADER))
             rt.app_connected.set()
@@ -5227,6 +5228,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except WebSocketDisconnect:
             pass
         finally:
+            if on_phone:
+                rt.phone.left()
             send_task.cancel()
             rt.bus.unsubscribe(queue)
 

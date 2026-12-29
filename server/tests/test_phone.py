@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import datetime
 
 import pytest
@@ -143,6 +144,35 @@ def test_an_app_that_does_not_answer_is_not_waited_for_long(deepseek, monkeypatc
     assert told(sent) == phone.NO_ANSWER.format("연락처")
     # 늦게 온 답은 어디에도 가지 않는다.
     assert answer(client, lookup, status="found", contacts=[KIM]).status_code == 404
+
+
+def test_a_mac_does_not_wait_long_for_a_phone_that_is_off(deepseek, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(phone, "AWAY_SECONDS", 0.05)
+    client, sent = deepseek([ASKS_KIM, text_reply("폰이 답하지 않았습니다")])
+    with client.websocket_connect(**NEW_APP):
+        pass
+    with client.websocket_connect(URL, headers={"X-App": "mac"}) as ws:
+        started = time.monotonic()
+        chat(client, "김대리 번호 뭐야?")
+        receive_until(ws, "chat.completed")
+    assert time.monotonic() - started < phone.ANSWER_SECONDS / 2
+    assert told(sent) == phone.NO_ANSWER.format("연락처")
+
+
+def test_a_phone_that_connects_meanwhile_is_given_time_to_look(monkeypatch):
+    monkeypatch.setattr(phone, "AWAY_SECONDS", 0.05)
+
+    async def look():
+        found = lookups()
+        found.left()
+        looking = asyncio.create_task(found.contacts({"names": ["김대리"]}))
+        await asyncio.sleep(0)
+        found.connected("contacts=on")
+        await asyncio.sleep(0.2)
+        assert found.answer(found.waiting()[0].id, s.PhoneAnswer(status="found", contacts=[KIM], total=1))
+        return json.loads(await looking)
+
+    assert asyncio.run(look()) == {"contacts": [KIM]}
 
 
 def test_the_phone_asking_for_permission_is_given_longer(deepseek, monkeypatch):  # noqa: F811
