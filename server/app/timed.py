@@ -130,7 +130,7 @@ _ENGLISH_NOW = re.compile(r"\b(?:i|we|people|which|that|what|why|how|who)\b(?:\s
 _ON_AND_ON = r"(?<![가-힣])(?:앞으로도?|계속|수시로|주기적으로|정기적으로|꾸준히|틈틈이)"
 _LATER = re.compile(
     rf"{_EACH}|{_MOMENT}|{_THEN}|{_DATE}{_AT}|(?:{_ON_AND_ON}|(?<![가-힣])(?:나중에|다음에|또))(?=\s)"
-    rf"|[가-힣](?:면|는\s?(?:대로|즉시))\s|지켜(?:본|보고|보다가?)(?:\s(?:뒤|후|다음)에?)?\s|[{_ending_in(8)}]\s?때(?:마다)?\s"
+    rf"|[가-힣](?:면|는\s?(?:대로|즉시))\s|지켜(?:본\s(?:뒤|후|다음)에?|보고|보다가?)\s|[{_ending_in(8)}]\s?때(?:마다)?\s"
 )
 _I_WILL = re.compile(
     rf"(?:{_TELL}|챙겨)\s?(?:드리겠|드릴[게께]|드릴\s?예정|줄[게께]|주겠|줄\s?예정)"
@@ -149,9 +149,11 @@ _I_DO = re.compile(
     rf"(?:{_TELL}|(?:연락|말씀|보고|안내|알림))\s?(?:드립니다|드려요|드림)(?![가-힣])|(?:확인|체크|점검|조회|지켜)\S*\s(?:\S+\s){{0,4}}{_TELL}\s?줌(?![가-힣])"
     r"|(?:(?:바로|즉시|꼭|다시)\s(?:알림|연락|보고|안내)|(?:알림|연락|보고|안내)\s?예정)(?=\W*$)"
 )
+# "자리가 나면 문자 드리겠다고 했습니다" 는 가게의 말을 전한 것이다.
+_RELAYED = re.compile(r"다[고는며]|습니다(?:라[고는]|였)|요?라[고는]|대|답니다")
 # "필요하시면 더 찾아 드릴게요" 는 사용자가 말하면 하겠다는 말이다.
 _IF_YOU_ASK = re.compile(
-    r"(?:필요|원|바라|괜찮|궁금|말씀|말|얘기|요청|부탁|답|답장|허락|승인|골라|정해|알려|보내|눌러)(?:하|해|만)?\s?\S{0,3}(?:시면|주면|하면|으면|면)\s"
+    r"(?:필요|원|바라|괜찮|궁금|말씀|말|얘기|요청|부탁|답|답장|허락|승인|골라|정해|알려|보내|눌러)(?:하|해|만)?\s?\S{0,3}(?:시면|주면|하면|으면|면)\s|[가-힣]시면\s"
 )
 _ENGLISH_LATER = re.compile(
     r"\bI(?:['’]ll| will|['’]m going to)\b[^.\n]*\b(?:(?:let you know|notify|alert|ping|tell you|update you|message you|text you|e-?mail you|remind you|send you)\b"
@@ -201,9 +203,9 @@ def promises_later(sentence: str, asked: bool) -> bool:
     if _ENGLISH_LATER.search(sentence) or asked and _YOU_WILL_GET.search(sentence):
         return not _ENGLISH_IF_YOU_ASK.search(sentence)
     if looks := _KEEPS_LOOKING.search(sentence):
-        return not _IF_YOU_ASK.search(sentence[: looks.start()])
+        return not _RELAYED.match(sentence, looks.end()) and not _IF_YOU_ASK.search(sentence[: looks.start()])
     told = _I_WILL.search(sentence) or asked and _I_DO.search(sentence)
-    if not told:
+    if not told or _RELAYED.match(sentence, told.end()):
         return False
     before = sentence[: told.start()]
     return _LATER.search(before) is not None and not _IF_YOU_ASK.search(before)
